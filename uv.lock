@@ -853,7 +853,7 @@ release = [
 
 [package.metadata]
 requires-dist = [
-    { name = "astropy", specifier = ">=7.0" },
+    { name = "astropy", specifier = ">=7.1.0" },
     { name = "gwmock-data", specifier = ">=0.4.7" },
     { name = "gwmock-noise", marker = "extra == 'sgwb'", specifier = ">=0.23.0" },
     { name = "gwpy", marker = "extra == 'gwpy'", specifier = ">=4.0.0" },
