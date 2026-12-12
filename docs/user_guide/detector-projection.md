@@ -366,10 +366,14 @@ detector's peak where both run (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s
 blocks, numpy and jax alike). A signal of at most `MAX_PROJECTION_BLOCK_SAMPLES`
 takes the one-call path, unchanged, padding included.
 
-The blocks bound the projection's working memory, not its output: the
-polarizations and the returned strain still hold every sample of the signal.
-At 8192 Hz that is 8 bytes a sample per series, so a 65,536 s buffer takes
-4.3 GB for each polarization and 12.9 GB for three detectors' strain.
+The blocks bound the projection's working memory, not the generation's or the
+output's. Generating a buffer whole peaks at about 68 bytes a sample (measured:
+9.18 GB for the median binary neutron star's 16,384 s buffer at 8192 Hz,
+$1.34 \times 10^8$ samples), from the one-sided spectra and the conditioning
+copies; the projection adds nothing to that peak. Storing the result takes
+8 bytes a sample per series. For a 65,536 s buffer at 8192 Hz that is about
+37 GB to generate (an estimate, scaled from the measured peak) and 4.3 GB for
+each polarization and 12.9 GB for three detectors' strain once generated.
 
 ## Finite-arm response
 
