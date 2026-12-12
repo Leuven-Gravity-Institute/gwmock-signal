@@ -18,6 +18,7 @@ except ModuleNotFoundError as exc:  # Python 3.15: GWpy does not install yet; it
         raise
     GWpyTimeSeries = None
 
+import gwmock_signal.simulator as simulator_module
 from gwmock_signal.injection.core import _add_strain
 from gwmock_signal.simulator import CBCSimulator
 from gwmock_signal.stochastic import StochasticBackgroundSimulator
@@ -75,6 +76,21 @@ def test_a_cbc_background_of_either_kind_gives_the_same_strain(model):
     assert np.array_equal(native.data, gwpy.data)
     assert np.any(native.data != 0.0)
     assert isinstance(native["H1"], NativeTimeSeries)
+
+
+@pytest.mark.requires_gwpy
+def test_a_gwpy_model_too_long_for_one_projection_is_projected_in_blocks(monkeypatch):
+    """A model returning GWpy series takes the block-wise projection as one returning native series does."""
+    monkeypatch.setattr(simulator_module, "MAX_PROJECTION_BLOCK_SAMPLES", 16)
+    kwargs = {"sampling_frequency": _FS, "minimum_frequency": 20.0}
+
+    native = _toy_simulator(_native_toy).simulate(_PARAMS, ["H1", "L1"], **kwargs)
+    gwpy = _toy_simulator(_gwpy_toy).simulate(_PARAMS, ["H1", "L1"], **kwargs)
+
+    for name in ("H1", "L1"):
+        assert float(gwpy[name].t0) == float(native[name].t0)
+        assert np.array_equal(np.asarray(gwpy[name].data), np.asarray(native[name].data))
+        assert np.any(np.asarray(native[name].data) != 0.0)
 
 
 def test_a_registered_model_returning_anything_else_is_refused():

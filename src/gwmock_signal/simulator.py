@@ -523,11 +523,12 @@ class TransientSimulator(GWSimulator):
         if window is None:
             hp, hc = self.generate_polarizations(params, sampling_frequency, minimum_frequency)
             tapered = self.polarizations_tapered(params, sampling_frequency)
-            if resolved_effects.earth_rotation and hp.n_samples > MAX_PROJECTION_BLOCK_SAMPLES:
+            if resolved_effects.earth_rotation and _sample_count(hp) > MAX_PROJECTION_BLOCK_SAMPLES:
                 # Too long to project in one call within bounded memory: in blocks, each from its slice of the
                 # polarizations. The span is the projection's: from where the waveform's content begins (the
                 # buffer before it is padding to a transform length, more than half of a long buffer) to the
                 # buffer's end, and the projection's padding on both sides.
+                hp, hc = as_timeseries(hp), as_timeseries(hc)
                 edge = edge_padding(sampling_frequency, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) / float(
                     sampling_frequency
                 )
@@ -615,6 +616,11 @@ def _taper_ends(series: TimeSeries, seconds: float) -> TimeSeries:
         window[:width] = ramp
         window[n - width :] = ramp[::-1]
     return series.with_data(np.asarray(series.data) * window)
+
+
+def _sample_count(series: TimeSeries | gwpy.timeseries.TimeSeries) -> int:
+    """Return the number of samples in *series*, the package's ``TimeSeries`` or GWpy's."""
+    return series.n_samples if isinstance(series, TimeSeries) else len(series)
 
 
 def _slice(series: TimeSeries, start: float, n: int) -> TimeSeries:
