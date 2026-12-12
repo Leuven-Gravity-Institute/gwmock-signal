@@ -216,6 +216,9 @@ class _ConditioningPlan:
     start_frequency: float
     n_samples: int
     merger_index: int
+    #: Seconds before coalescence the waveform's content begins: the inspiral from where the band's first harmonic
+    #: enters, its extra cycles and the taper's response. The buffer before it is padding up to its sample count.
+    lead_seconds: float
 
 
 def _sizing_harmonic(approximant: str, waveform_arguments: dict[str, object]) -> int:
@@ -750,6 +753,19 @@ class LALSimulationBackend(WaveformBackend):
         """Why *approximant* with *waveform_arguments* cannot be generated in windows, or ``None`` if it can."""
         return window_refusal(approximant, waveform_arguments)
 
+    def signal_start_duration(
+        self, approximant: str, sampling_frequency: float, minimum_frequency: float, **params: object
+    ) -> float:
+        """Return the seconds before ``tc`` the generated waveform's content begins.
+
+        From the same plan as :meth:`pre_coalescence_duration`, which is where the buffer begins: the buffer is
+        rounded up to its sample count, and what lies before this time holds no signal, only the transform's
+        wrap-around of the ringdown, largest at the buffer's first samples (measured 1e-5 of the peak for a
+        30 + 24 binary from 8 Hz, 3.5e-6 for a binary neutron star from 2.5 Hz). Never more than the buffer holds.
+        """
+        plan = self._plan(approximant, sampling_frequency, minimum_frequency, **params)
+        return min(plan.lead_seconds, plan.merger_index / sampling_frequency)
+
     def buffer_duration(
         self, approximant: str, sampling_frequency: float, minimum_frequency: float, **params: object
     ) -> float:
@@ -1012,7 +1028,10 @@ class LALSimulationBackend(WaveformBackend):
             # A pinned length is the caller's choice; it keeps at least half of it for the inspiral.
             post_samples = min(post_samples, n_samples // 2)
         return _ConditioningPlan(
-            start_frequency=start_frequency, n_samples=n_samples, merger_index=n_samples - post_samples
+            start_frequency=start_frequency,
+            n_samples=n_samples,
+            merger_index=n_samples - post_samples,
+            lead_seconds=pre,
         )
 
     def generate_td_waveform(

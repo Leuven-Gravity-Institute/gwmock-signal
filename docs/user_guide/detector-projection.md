@@ -348,10 +348,18 @@ taper to zero beyond them, projected as a whole tapered signal is. Every piece
 has the same length, so one compiled device kernel serves them all. A signal
 generated whole is sliced from its buffer; a window is generated block by block.
 
+The blocks of a signal generated whole start where its content begins, from the
+waveform backend's plan (`signal_start_duration`), and run to the buffer's end.
+The buffer before that is padding up to its sample count and holds no signal,
+only the transform's wrap-around of the ringdown at its first samples (below
+$5 \times 10^{-5}$ of the detector's peak). Skipping it halves the projection of
+a median binary neutron star from 2.5 Hz (8466 s of a 16,384 s buffer: 2099 s
+and 9.6 GB with jax for three detectors at 8192 Hz, two threads).
+
 Block-wise and one-call projection agree to $4 \times 10^{-6}$ of the
-detector's peak (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s blocks, numpy and
-jax alike). A signal of at most `MAX_PROJECTION_BLOCK_SAMPLES` takes the one-call
-path, unchanged.
+detector's peak where both run (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s
+blocks, numpy and jax alike). A signal of at most `MAX_PROJECTION_BLOCK_SAMPLES`
+takes the one-call path, unchanged, padding included.
 
 ## Finite-arm response
 

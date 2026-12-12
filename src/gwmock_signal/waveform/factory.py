@@ -244,6 +244,24 @@ class WaveformFactory:
         supports = getattr(self._backend, "supports_windows", None)
         return bool(supports is not None and supports(name))
 
+    def signal_start_duration(
+        self, name: str, sampling_frequency: float, minimum_frequency: float, **params: object
+    ) -> float | None:
+        """Return how long before ``tc`` the content of model *name*'s buffer begins, or ``None`` if unknown.
+
+        Later than :meth:`pre_coalescence_duration` when the backend pads the buffer to a transform length.
+        ``None`` for a custom registration, by the same identity check, and for a backend that cannot say.
+
+        Raises:
+            ValueError: If ``name`` is not registered at all, matching :meth:`get_model`.
+        """
+        if name not in self._models:
+            raise ValueError(f"Waveform model '{name}' not found. Available: {list(self._models.keys())}.")
+        if self._models[name] is not self._backend_models.get(name):
+            return None
+        start = getattr(self._backend, "signal_start_duration", None)
+        return None if start is None else start(name, sampling_frequency, minimum_frequency, **params)
+
     def window_refusal(self, name: str, waveform_arguments: Mapping[str, Any] | None) -> str | None:
         """Why model *name* with *waveform_arguments* cannot be generated over a time window, or ``None``."""
         if not self.supports_windows(name):

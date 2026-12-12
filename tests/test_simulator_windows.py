@@ -166,7 +166,10 @@ def test_a_long_signal_is_projected_in_blocks_as_in_one_call(monkeypatch, projec
     """Block-wise projection matches the one-call projection, on an output lattice off the polarizations' own.
 
     The block length is lowered to 16 s so a 30 + 24 binary from 8 Hz at 1024 Hz (a 256 s buffer) is projected in
-    17 blocks. Measured 4e-6 of the detector's peak at worst, at the end of the buffer, for both backends.
+    blocks. They start where the waveform's content begins, so the padding at the head of the buffer is not
+    projected. That padding holds no signal, only the transform's wrap-around of the ringdown, largest at the
+    buffer's first samples (1.1e-5 and 2.4e-5 of the detector's peak in H1 and L1) and below 1e-6 of it in the
+    10 s before the blocks start. The rest agrees sample for sample to 1e-5 of the peak (measured 4e-6, at the end of the buffer).
     """
     if projection_backend == "jax":
         pytest.importorskip("jax")
@@ -179,9 +182,22 @@ def test_a_long_signal_is_projected_in_blocks_as_in_one_call(monkeypatch, projec
     one = simulator.simulate(params, _DETECTORS, sampling_frequency=fs, minimum_frequency=f_min, output_grid=grid)
     monkeypatch.setattr(simulator_module, "MAX_PROJECTION_BLOCK_SAMPLES", 2**14)
     blocks = simulator.simulate(params, _DETECTORS, sampling_frequency=fs, minimum_frequency=f_min, output_grid=grid)
+    lead = simulator._waveform_factory.signal_start_duration(
+        "IMRPhenomXPHM", fs, f_min, **simulator_module._waveform_parameters(params)
+    )
     for name in _DETECTORS:
         whole, blocked = np.asarray(one[name].data), np.asarray(blocks[name].data)
-        assert blocks[name].t0 == pytest.approx(one[name].t0, abs=1e-6 / fs)
-        assert abs(blocked.size - whole.size) <= 1
-        n = min(whole.size, blocked.size)
-        assert np.max(np.abs(blocked[:n] - whole[:n])) < 1e-5 * np.max(np.abs(whole)), name
+        peak = np.max(np.abs(whole))
+        skip = (float(blocks[name].t0) - float(one[name].t0)) * fs
+        assert skip == pytest.approx(round(skip), abs=1e-6)
+        skip = round(skip)
+        # The padding is skipped: the blocks start within the projection's padding of where the content begins.
+        assert skip > 0
+        assert float(blocks[name].t0) == pytest.approx(_TC - lead, abs=2.0)
+        assert abs(skip + blocked.size - whole.size) <= 1
+        head = np.abs(whole[:skip])
+        assert np.argmax(head) < fs, name  # the wrap-around sits at the buffer's first samples
+        assert np.max(head) < 5e-5 * peak, name
+        assert np.max(np.abs(whole[skip - round(10 * fs) : skip])) < 1e-6 * peak, name
+        n = min(whole.size - skip, blocked.size)
+        assert np.max(np.abs(blocked[:n] - whole[skip : skip + n])) < 1e-5 * peak, name

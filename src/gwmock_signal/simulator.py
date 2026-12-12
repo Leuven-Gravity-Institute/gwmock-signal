@@ -266,6 +266,13 @@ class TransientSimulator(GWSimulator):
         """
         raise NotImplementedError(f"{type(self).__name__} does not generate time windows")
 
+    def _content_start(
+        self, params: Mapping[str, Any], sampling_frequency: float, minimum_frequency: float, hp: TimeSeries
+    ) -> float:
+        """GPS time the content of the polarizations *hp* begins; the buffer's start unless a subclass knows better."""
+        del params, sampling_frequency, minimum_frequency
+        return float(hp.t0)
+
     def _project_in_blocks(  # noqa: PLR0913 - the projection's settings, named at its two call sites
         self,
         *,
@@ -518,13 +525,15 @@ class TransientSimulator(GWSimulator):
             tapered = self.polarizations_tapered(params, sampling_frequency)
             if resolved_effects.earth_rotation and hp.n_samples > MAX_PROJECTION_BLOCK_SAMPLES:
                 # Too long to project in one call within bounded memory: in blocks, each from its slice of the
-                # polarizations. The span is the whole projection's: the buffer and the projection's padding.
+                # polarizations. The span is the projection's: from where the waveform's content begins (the
+                # buffer before it is padding to a transform length, more than half of a long buffer) to the
+                # buffer's end, and the projection's padding on both sides.
                 edge = edge_padding(sampling_frequency, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) / float(
                     sampling_frequency
                 )
                 end = float(hp.t0) + hp.n_samples / float(hp.sample_rate)
                 projected = self._project_in_blocks(
-                    span=(float(hp.t0) - edge, end + edge),
+                    span=(self._content_start(params, sampling_frequency, minimum_frequency, hp) - edge, end + edge),
                     piece=lambda start, n: (_slice(hp, start, n), _slice(hc, start, n)),
                     lattice=output_grid.epoch if output_grid is not None else float(hp.t0),
                     sampling_frequency=sampling_frequency,
@@ -748,6 +757,16 @@ class CBCSimulator(TransientSimulator):
     def required_params(self) -> frozenset[str]:
         """Return the fixed set of required CBC parameter keys."""
         return self._REQUIRED
+
+    def _content_start(
+        self, params: Mapping[str, Any], sampling_frequency: float, minimum_frequency: float, hp: TimeSeries
+    ) -> float:
+        """GPS time the content of the polarizations *hp* begins, from the backend's plan; the buffer's start if unknown."""
+        lead = self._waveform_factory.signal_start_duration(
+            self._waveform_model, sampling_frequency, minimum_frequency, **_waveform_parameters(params)
+        )
+        start = float(hp.t0)
+        return start if lead is None else max(start, float(params["coa_time"]) - lead)
 
     def pre_coalescence_duration(
         self,
