@@ -244,6 +244,13 @@ class WaveformFactory:
         supports = getattr(self._backend, "supports_windows", None)
         return bool(supports is not None and supports(name))
 
+    def window_refusal(self, name: str, waveform_arguments: Mapping[str, Any] | None) -> str | None:
+        """Why model *name* with *waveform_arguments* cannot be generated over a time window, or ``None``."""
+        if not self.supports_windows(name):
+            return f"{name} cannot be generated in time windows"
+        refusal = getattr(self._backend, "window_refusal", None)
+        return None if refusal is None else refusal(name, waveform_arguments)
+
     def generate_window(  # noqa: PLR0913 - the window's settings, named at its one call site
         self,
         name: str,

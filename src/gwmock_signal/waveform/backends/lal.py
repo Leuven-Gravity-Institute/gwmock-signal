@@ -80,6 +80,33 @@ _WINDOW_MODES: dict[str, tuple[tuple[int, int], ...]] = {
 }
 
 
+#: The multibanding thresholds each windowed model reads. Multibanding interpolates the model across its
+#: uniform frequency grid; a frequency sequence is evaluated exactly. With a threshold left on, the whole
+#: buffer is the interpolated model and a window the exact one, ~1e-3 of peak apart through merger
+#: (IMRPhenomXPHM, 6 + 4 Msun at 2048 Hz), so a window is generated only with every threshold here set to 0.
+#: A ``ModeArray`` does not turn them off.
+_WINDOW_MULTIBANDING: dict[str, tuple[str, ...]] = {
+    "IMRPhenomXPHM": ("PhenomXPHMThresholdMband", "PhenomXHMThresholdMband"),
+    "IMRPhenomXHM": ("PhenomXHMThresholdMband",),
+    "IMRPhenomXP": ("PhenomXPHMThresholdMband",),
+    "IMRPhenomXAS": (),
+}
+
+
+def window_refusal(approximant: str, waveform_arguments: Mapping[str, object] | None) -> str | None:
+    """Why *approximant* with *waveform_arguments* cannot be generated in windows, or ``None`` if it can."""
+    if approximant not in _WINDOW_MODES:
+        return f"{approximant} cannot be generated in windows; supported: {sorted(_WINDOW_MODES)}"
+    arguments = dict(waveform_arguments or {})
+    on = [key for key in _WINDOW_MULTIBANDING[approximant] if arguments.get(key) != 0]
+    if on:
+        return (
+            f"{approximant} is generated in windows only with multibanding off, so that a window is the model the "
+            f"whole buffer is; set {', '.join(f'{key}=0' for key in on)} in waveform_arguments"
+        )
+    return None
+
+
 #: Approximants without ``HM`` in their name whose default output still carries harmonics above
 #: the quadrupole.
 # typos:off -- approximant names (numerical-relativity surrogates), not misspellings
@@ -719,6 +746,10 @@ class LALSimulationBackend(WaveformBackend):
         """Whether :meth:`generate_td_window` generates ``approximant``."""
         return approximant in _WINDOW_MODES
 
+    def window_refusal(self, approximant: str, waveform_arguments: Mapping[str, object] | None) -> str | None:
+        """Why *approximant* with *waveform_arguments* cannot be generated in windows, or ``None`` if it can."""
+        return window_refusal(approximant, waveform_arguments)
+
     def buffer_duration(
         self, approximant: str, sampling_frequency: float, minimum_frequency: float, **params: object
     ) -> float:
@@ -767,11 +798,13 @@ class LALSimulationBackend(WaveformBackend):
             ``{"plus": TimeSeries, "cross": TimeSeries}`` starting at ``window[0]``.
 
         Raises:
-            ValueError: If the approximant is not one :meth:`supports_windows` accepts, the window is
-                empty, or the approximant's masses would need rescaling.
+            ValueError: If the approximant is not one :meth:`supports_windows` accepts, a multibanding
+                threshold it reads is not 0 (:data:`_WINDOW_MULTIBANDING`), the window is empty, or the
+                approximant's masses would need rescaling.
         """
-        if approximant not in _WINDOW_MODES:
-            raise ValueError(f"{approximant} cannot be generated in windows; supported: {sorted(_WINDOW_MODES)}")
+        refusal = window_refusal(approximant, dict(params).get("waveform_arguments"))
+        if refusal is not None:
+            raise ValueError(refusal)
         start, end = float(window[0]), float(window[1])
         n_out = round((end - start) * sampling_frequency)
         if n_out <= 0:

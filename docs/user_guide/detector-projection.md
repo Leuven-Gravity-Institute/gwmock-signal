@@ -313,9 +313,14 @@ projected as a whole tapered signal is. With `reference_time` at `coa_time`,
 every window absorbs the solar-system delay at the same time.
 
 Windows are available for the models whose harmonics are named per mode
-(IMRPhenomXPHM, IMRPhenomXHM, IMRPhenomXP, IMRPhenomXAS). Another model refuses
-a signal that needs windows, and every signal short enough to project whole
-takes the whole-buffer path unchanged. A window is projected with
+(IMRPhenomXPHM, IMRPhenomXHM, IMRPhenomXP, IMRPhenomXAS), with their
+multibanding thresholds set to 0 (`PhenomXPHMThresholdMband`,
+`PhenomXHMThresholdMband` in `waveform_arguments`). A frequency sequence is
+evaluated exactly, while multibanding interpolates the model on its uniform
+grid, so with a threshold left on a window would differ from the whole buffer
+by $\sim 10^{-3}$ of peak through merger. Such a request is refused, naming the
+thresholds to set; a `ModeArray` does not turn multibanding off. Another model
+refuses a signal that needs windows. A window is projected with
 `earth_rotation` on only.
 
 Measured accuracy against the whole signal, for binaries short enough to
@@ -323,10 +328,30 @@ generate both ways:
 
 - polarizations: $\le 7 \times 10^{-7}$ of peak (6 + 4 $M_\odot$ precessing,
   2048 Hz), $\le 4 \times 10^{-6}$ (30 + 24 $M_\odot$, 1024 Hz);
-- projected strain: $\le 3 \times 10^{-5}$ of the detector's peak, the largest
-  at the window's edges, the same for `projection_backend="numpy"` and `"jax"`.
+- projected strain: $\le 3 \times 10^{-5}$ of the detector's peak, the same for
+  `projection_backend="numpy"` and `"jax"`.
 
-A window of the twelve-day binary takes 1 to 10 s and peaks at 1.3 GB.
+Generating a 2048 s window of the twelve-day binary takes 1 to 10 s and peaks
+at 1.3 GB; projecting it costs what any 2048 s projection costs (below).
+
+## Long signals are projected in blocks
+
+The rotating projection keeps per-sample intermediates for its whole input:
+about 1.7 kB a sample with `projection_backend="jax"` for three detectors with
+every effect on (2048 s at 8192 Hz: 29 GB). A binary neutron star from 2.5 Hz
+has a buffer of $1.6 \times 10^4$ s or more, which one call cannot project in
+bounded memory. `simulate` therefore projects any signal longer than
+`MAX_PROJECTION_BLOCK_SAMPLES` ($2^{21}$ samples, 256 s at 8192 Hz) in blocks of
+that length, and a window likewise. Each block is projected from its own piece
+of the polarizations: the block, the projection's margins and a 2 s raised-cosine
+taper to zero beyond them, projected as a whole tapered signal is. Every piece
+has the same length, so one compiled device kernel serves them all. A signal
+generated whole is sliced from its buffer; a window is generated block by block.
+
+Block-wise and one-call projection agree to $4 \times 10^{-6}$ of the
+detector's peak (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s blocks, numpy and
+jax alike). A signal of at most `MAX_PROJECTION_BLOCK_SAMPLES` takes the one-call
+path, unchanged.
 
 ## Finite-arm response
 

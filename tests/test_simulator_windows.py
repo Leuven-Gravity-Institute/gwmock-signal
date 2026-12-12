@@ -152,3 +152,36 @@ def test_a_window_of_the_projected_strain_matches_the_whole_projection(projectio
             reference = np.pad(reference, (0, piece.n_samples - reference.size))
             peak = np.max(np.abs(np.asarray(whole[name].data)))
             assert np.max(np.abs(np.asarray(piece.data) - reference)) < 1e-4 * peak, (name, start, end)
+
+
+def test_needs_window_refuses_a_long_signal_with_multibanding_on():
+    """A signal that needs windows with multibanding left on is refused, naming the thresholds to set."""
+    params = {key: value for key, value in _LONG.items() if key != "waveform_arguments"}
+    with pytest.raises(ValueError, match="PhenomXPHMThresholdMband=0"):
+        _simulator().needs_window(params, 8192.0, 2.5)
+
+
+@pytest.mark.parametrize("projection_backend", ["numpy", "jax"])
+def test_a_long_signal_is_projected_in_blocks_as_in_one_call(monkeypatch, projection_backend):
+    """Block-wise projection matches the one-call projection, on an output lattice off the polarizations' own.
+
+    The block length is lowered to 16 s so a 30 + 24 binary from 8 Hz at 1024 Hz (a 256 s buffer) is projected in
+    17 blocks. Measured 4e-6 of the detector's peak at worst, at the end of the buffer, for both backends.
+    """
+    if projection_backend == "jax":
+        pytest.importorskip("jax")
+    import gwmock_signal.simulator as simulator_module
+
+    simulator = _simulator(projection_backend=projection_backend)
+    fs, f_min = 1024.0, 8.0
+    params = {**_SHORT, "detector_frame_mass_1": 30.0, "detector_frame_mass_2": 24.0}
+    grid = SamplingGrid(_TC - 128.0 + 0.3 / fs, fs)
+    one = simulator.simulate(params, _DETECTORS, sampling_frequency=fs, minimum_frequency=f_min, output_grid=grid)
+    monkeypatch.setattr(simulator_module, "MAX_PROJECTION_BLOCK_SAMPLES", 2**14)
+    blocks = simulator.simulate(params, _DETECTORS, sampling_frequency=fs, minimum_frequency=f_min, output_grid=grid)
+    for name in _DETECTORS:
+        whole, blocked = np.asarray(one[name].data), np.asarray(blocks[name].data)
+        assert blocks[name].t0 == pytest.approx(one[name].t0, abs=1e-6 / fs)
+        assert abs(blocked.size - whole.size) <= 1
+        n = min(whole.size, blocked.size)
+        assert np.max(np.abs(blocked[:n] - whole[:n])) < 1e-5 * np.max(np.abs(whole)), name

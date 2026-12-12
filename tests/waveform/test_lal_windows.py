@@ -234,3 +234,20 @@ def test_windows_of_a_binary_too_long_to_generate_whole_stay_small():
     peak_gb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2
     assert peak_gb < 8.0, f"peak memory {peak_gb:.1f} GB"
     assert math.isfinite(peak_gb)
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize(
+    ("approximant", "arguments", "named"),
+    [
+        ("IMRPhenomXPHM", {}, "PhenomXPHMThresholdMband=0, PhenomXHMThresholdMband=0"),
+        ("IMRPhenomXPHM", {"PhenomXPHMThresholdMband": 0.0}, "PhenomXHMThresholdMband=0"),
+        ("IMRPhenomXHM", {"PhenomXHMThresholdMband": 1e-3}, "PhenomXHMThresholdMband=0"),
+    ],
+)
+def test_a_window_with_multibanding_on_is_refused(approximant, arguments, named):
+    """A window is the exact model; with multibanding on the whole buffer is not, so the window is refused."""
+    backend = LALSimulationBackend(f_ref=2.0)
+    params = {**_params(approximant), "waveform_arguments": arguments}
+    with pytest.raises(ValueError, match=f"multibanding off.*{named}"):
+        backend.generate_td_window(approximant, _TC, _FS, _F_MIN, (_TC - 100.0, _TC - 50.0), **params)
