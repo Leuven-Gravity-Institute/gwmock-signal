@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Final
 
@@ -58,6 +58,27 @@ EXTRA_TIME_FRACTION = 0.1
 #: Cycles, at the lower of the cutoff and the lowest Kerr ISCO frequency, added at both ends of the
 #: buffer for a frequency that sweeps rapidly near merger. LALSimulation's ``extra_cycles = 3``.
 EXTRA_CYCLES = 3.0
+
+#: Margin each side of a requested time window, in units of the local time-frequency resolution
+#: ``1 / sqrt(df/dt)`` of the quadrupole at that edge; the band edges are tapered over its outer
+#: half. Measured on IMRPhenomXPHM (1.6 + 0.8 solar masses, precessing, from 2.5 Hz): a window
+#: matches the whole-buffer waveform to 8e-7 of its peak with 16, against 8e-6 with 8 and 2e-4
+#: with 4. See :meth:`LALSimulationBackend.generate_td_window`.
+WINDOW_RESOLUTION_MARGINS = 16.0
+
+#: Approximants :meth:`LALSimulationBackend.generate_td_window` generates, each with the
+#: co-precessing harmonics it emits by default. Only frequency-domain models whose
+#: ``SimInspiralChooseFDWaveformSequence`` returns, at any frequency, what
+#: ``SimInspiralChooseFDWaveform`` returns there (checked by the tests), and whose polarizations
+#: are the sum of their harmonics' (``ModeArray``): a window is synthesised harmonic by harmonic,
+#: each from the band its own chirp passes through during the window.
+_WINDOW_MODES: dict[str, tuple[tuple[int, int], ...]] = {
+    "IMRPhenomXPHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
+    "IMRPhenomXHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
+    "IMRPhenomXP": ((2, 2),),
+    "IMRPhenomXAS": ((2, 2),),
+}
+
 
 #: Approximants without ``HM`` in their name whose default output still carries harmonics above
 #: the quadrupole.
@@ -324,6 +345,75 @@ def _apply_waveform_arguments(lal_params: object, waveform_arguments: dict[str, 
         setter(lal_params, value)
 
 
+def _window_bands(  # noqa: PLR0913 - the band edges' inputs, named at the one call site
+    *,
+    groups: dict[int, list[tuple[int, int]]],
+    edges: dict[str, float | None],
+    quadrupole_frequency: Callable[[float], float],
+    start_frequency: float,
+    nyquist: float,
+    delta_f: float,
+    n_piece: int,
+) -> list[tuple[list[tuple[int, int]], float, float, float, float, int, int]]:
+    """Each harmonic group's band for a window: its taper edges and the bins between them.
+
+    ``edges`` holds the times to merger at the band's outer and inner edges, ``None`` where the band
+    runs to the whole buffer's start (``lo``, ``lo_flat``) or to Nyquist (``hi_flat``, ``hi``). Harmonic
+    ``|m|`` is at ``m / 2`` times the quadrupole's frequency at each.
+    """
+    bands = []
+    for order, group in groups.items():
+        scale = 0.5 * order
+
+        def at(name: str, default: float, scale: float = scale) -> float:
+            tau = edges[name]
+            return default if tau is None else scale * quadrupole_frequency(tau)
+
+        lo = max(at("lo", start_frequency), start_frequency)
+        lo_flat = max(at("lo_flat", start_frequency), start_frequency)
+        hi = min(at("hi", nyquist), nyquist)
+        hi_flat = min(at("hi_flat", nyquist), nyquist)
+        first, last = math.ceil(lo / delta_f), min(math.floor(hi / delta_f), n_piece // 2)
+        if last >= first:
+            bands.append((group, lo, lo_flat, hi_flat, hi, first, last))
+    return bands
+
+
+def _window_samples(  # noqa: PLR0913 - the transform's inputs, named at the one call site
+    *, total: np.ndarray, k_first: int, n_piece: int, offset: int, n_out: int, sampling_frequency: float
+) -> np.ndarray:
+    """The window's samples of the inverse transform of a band-limited spectrum on a length-``n_piece`` grid.
+
+    ``total`` holds bins ``k_first`` up; piece sample ``i`` is window sample ``i + offset``. Computed by
+    polyphase inverse transforms at a rate the band allows: with decimation ``D``, piece sample
+    ``j = D q + r`` is the length-``n_piece / D`` inverse transform of the band ramped by
+    ``exp(2 pi i k r / n_piece)``, at ``q`` -- exactly the full-length transform's samples, in ``1 / D`` of
+    its memory. A window months before a light binary's merger has its band below a few hertz.
+    """
+    k_last = k_first + total.size - 1
+    decimation = 1
+    while (
+        n_piece % (2 * decimation) == 0
+        and (n_piece // (2 * decimation)) % 2 == 0
+        and k_last < n_piece // (4 * decimation)
+    ):
+        decimation *= 2
+    n_low = n_piece // decimation
+    k = np.arange(k_first, k_last + 1)
+    out = np.zeros(n_out)
+    first_out, skip = max(offset, 0), max(-offset, 0)  # window sample, piece sample
+    take = max(min(n_out - first_out, n_piece - skip), 0)
+    for r in range(decimation):
+        rows = np.arange(skip + (r - skip) % decimation, skip + take, decimation)  # piece samples j = r mod D
+        if rows.size == 0:
+            continue
+        spectrum = np.zeros(n_low // 2 + 1, dtype=complex)
+        spectrum[k_first : k_last + 1] = total * np.exp(2j * np.pi * k * r / n_piece)
+        branch = np.fft.irfft(spectrum, n_low) * (sampling_frequency / decimation)
+        out[first_out + rows - skip] = branch[(rows - r) // decimation]
+    return out
+
+
 class LALSimulationBackend(WaveformBackend):
     """Time-domain waveform backend implemented with LALSimulation.
 
@@ -570,6 +660,216 @@ class LALSimulationBackend(WaveformBackend):
             hp, hc = lalsimulation.SimInspiralFD(*wf_args)
             epoch_shift = 1.0 / hp.deltaF + (hp.epoch.gpsSeconds + hp.epoch.gpsNanoSeconds * 1e-9)
         return np.asarray(hp.data.data), np.asarray(hc.data.data), epoch_shift
+
+    def _window_spectrum(  # noqa: PLR0913 - the evaluation's inputs, named at the one call site
+        self,
+        *,
+        approximant: str,
+        p: _ResolvedParameters,
+        f_ref: float,
+        freqs: np.ndarray,
+        k_first: int,
+        bands: list[tuple[list[tuple[int, int]], float, float, float, float, int, int]],
+        n_groups: int,
+        cutoff_taper: tuple[float, float],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Sum each harmonic group, evaluated on its band and tapered at its edges and below the cutoff."""
+        lal = _lalsuite.require("lal", self.LAL_FEATURE)
+        lalsimulation = _lalsuite.require("lalsimulation", self.LAL_FEATURE)
+        total_p = np.zeros(freqs.size, dtype=complex)
+        total_c = np.zeros(freqs.size, dtype=complex)
+        for group, lo, lo_flat, hi_flat, hi, first, last in bands:
+            band = slice(first - k_first, last - k_first + 1)
+            lal_params = lal.CreateDict()
+            lalsimulation.SimInspiralWaveformParamsInsertTidalLambda1(lal_params, p.lambda_1)
+            lalsimulation.SimInspiralWaveformParamsInsertTidalLambda2(lal_params, p.lambda_2)
+            arguments = dict(p.waveform_arguments)
+            if n_groups > 1 or "ModeArray" in arguments:
+                arguments["ModeArray"] = tuple(group)
+            _apply_waveform_arguments(lal_params, arguments)
+            sequence = lal.CreateREAL8Vector(last - first + 1)
+            sequence.data = freqs[band]
+            hp, hc = lalsimulation.SimInspiralChooseFDWaveformSequence(
+                p.coa_phase,
+                p.mass1 * MSUN,
+                p.mass2 * MSUN,
+                p.spin_1x,
+                p.spin_1y,
+                p.spin_1z,
+                p.spin_2x,
+                p.spin_2y,
+                p.spin_2z,
+                f_ref,
+                p.distance * MPC,
+                p.inclination,
+                lal_params,
+                lalsimulation.GetApproximantFromString(approximant),
+                sequence,
+            )
+            weight = conditioning.raised_cosine_taper(freqs[band], *cutoff_taper)
+            if lo < lo_flat:
+                weight = weight * conditioning.raised_cosine_taper(freqs[band], lo, lo_flat)
+            if hi_flat < hi:
+                weight = weight * (1.0 - conditioning.raised_cosine_taper(freqs[band], hi_flat, hi))
+            total_p[band] += np.nan_to_num(np.asarray(hp.data.data)) * weight
+            total_c[band] += np.nan_to_num(np.asarray(hc.data.data)) * weight
+        return total_p, total_c
+
+    def supports_windows(self, approximant: str) -> bool:
+        """Whether :meth:`generate_td_window` generates ``approximant``."""
+        return approximant in _WINDOW_MODES
+
+    def buffer_duration(
+        self, approximant: str, sampling_frequency: float, minimum_frequency: float, **params: object
+    ) -> float:
+        """Return the length in seconds of the buffer :meth:`generate_td_waveform` would generate."""
+        return self._plan(approximant, sampling_frequency, minimum_frequency, **params).n_samples / sampling_frequency
+
+    def generate_td_window(
+        self,
+        approximant: str,
+        tc: float,
+        sampling_frequency: float,
+        minimum_frequency: float,
+        window: tuple[float, float],
+        **params: object,
+    ) -> dict[str, TimeSeries]:
+        """Generate the polarizations of :meth:`generate_td_waveform` over one time window only.
+
+        For a signal too long to generate whole -- a light binary from a low cutoff lasts days, and
+        the whole buffer at 8192 Hz is then ~1e10 samples. The result holds the samples at
+        ``window[0] + k / sampling_frequency`` up to ``window[1]``, the same waveform the whole
+        buffer holds there, and zeros where the window lies outside that buffer.
+
+        **How.** Each co-precessing harmonic ``|m|`` passes frequency ``m / 2`` times the quadrupole's
+        at any instant, so the harmonic's content during the window lies in one band. Each is
+        evaluated on that band only (``SimInspiralChooseFDWaveformSequence``, with its ``ModeArray``),
+        at the frequencies of a grid just long enough for the window and its margins, tapered by a
+        raised cosine at both band edges and by the whole buffer's own taper below the cutoff, summed,
+        moved to the window and transformed. The margin at each edge is
+        :data:`WINDOW_RESOLUTION_MARGINS` times the local time-frequency resolution
+        ``1 / sqrt(df/dt)``, read from LALSimulation's chirp-time bounds, as the whole buffer is
+        sized; the band reaches Nyquist when the window ends within the merger.
+
+        **Agreement with the whole buffer.** Where both can be generated, a window matches the whole
+        buffer to ~1e-6 of its peak (the tests). It does not reproduce the ringing a whole buffer
+        carries when a binary's merger lies above Nyquist, a hard cut there spread over every sample.
+
+        Args:
+            approximant: One of the approximants :meth:`supports_windows` accepts.
+            tc: GPS coalescence time.
+            sampling_frequency: Sample rate in Hz.
+            minimum_frequency: Low-frequency cutoff in Hz, as for the whole buffer.
+            window: GPS start and end of the samples wanted.
+            **params: Source parameters, as :meth:`generate_td_waveform` takes them.
+
+        Returns:
+            ``{"plus": TimeSeries, "cross": TimeSeries}`` starting at ``window[0]``.
+
+        Raises:
+            ValueError: If the approximant is not one :meth:`supports_windows` accepts, the window is
+                empty, or the approximant's masses would need rescaling.
+        """
+        if approximant not in _WINDOW_MODES:
+            raise ValueError(f"{approximant} cannot be generated in windows; supported: {sorted(_WINDOW_MODES)}")
+        start, end = float(window[0]), float(window[1])
+        n_out = round((end - start) * sampling_frequency)
+        if n_out <= 0:
+            raise ValueError(f"empty window {window}")
+        lalsimulation = _lalsuite.require("lalsimulation", self.LAL_FEATURE)
+        p = self._resolve_parameters(sampling_frequency, minimum_frequency, **params)
+        if _mass_scale(approximant, p.mass1, p.mass2) != 1.0:
+            raise ValueError(f"{approximant} would rescale these masses; a window is not generated for it")
+        plan = self._plan_resolved(approximant, p, sampling_frequency, minimum_frequency)
+        f_ref = self._f_ref if self._f_ref is not None else minimum_frequency
+        nyquist = sampling_frequency / 2.0
+        dt = 1.0 / sampling_frequency
+        mass1, mass2 = p.mass1 * MSUN, p.mass2 * MSUN
+        pre = plan.merger_index * dt  # whole buffer: [tc - pre, tc + post)
+        post = (plan.n_samples - plan.merger_index) * dt
+        a = max(start, tc - pre) - tc  # the part of the window inside the whole buffer, relative to tc
+        b = min(end, tc + post) - tc
+        out = {"plus": np.zeros(n_out), "cross": np.zeros(n_out)}
+        if b <= a:
+            return {key: TimeSeries(value, t0=start, sample_rate=sampling_frequency) for key, value in out.items()}
+
+        def quadrupole_frequency(time_to_merger: float) -> float:
+            return float(lalsimulation.SimInspiralChirpStartFrequencyBound(time_to_merger, mass1, mass2))
+
+        def resolution(time_to_merger: float) -> float:
+            # 1 / sqrt(df/dt) of the quadrupole, with df/dt = (3/8) f / tau at leading order.
+            return 1.0 / math.sqrt(0.375 * quadrupole_frequency(time_to_merger) / time_to_merger)
+
+        merger_region = post  # the whole buffer's merger, ringdown and taper allowance after tc
+        # A window starting inside the merger still needs its band's low edge tapered, at the resolution there:
+        # a hard cut would ring over the whole piece.
+        margin_lo = WINDOW_RESOLUTION_MARGINS * resolution(max(-a, merger_region))
+        margin_hi = WINDOW_RESOLUTION_MARGINS * resolution(-b) if -b > merger_region else 0.0
+        from_start = a - margin_lo <= -pre  # the window's margin reaches the whole buffer's start
+        to_merger = b + margin_hi >= -merger_region
+        piece_start = max(a - margin_lo, -pre)
+        piece_end = post if to_merger else b + margin_hi
+        # Sample 0 of the piece on the window's own sample grid, so its samples are the window's: piece
+        # sample i is window sample i + offset (offset < 0 when the piece starts before the window).
+        offset = math.floor((piece_start - (start - tc)) * sampling_frequency)
+        t0_rel = (start - tc) + offset * dt
+        # The piece's grid: at least a quarter longer than the piece, so what the band tapers leave beyond it does
+        # not wrap into the window, and a power of two, as the whole buffer's is, so the Nyquist cut of a harmonic
+        # that reaches it rings the same way in both. Only the bins each harmonic's band covers are evaluated, and
+        # the transform runs at the rate the band needs, so the length costs no memory.
+        n_piece = 2 ** math.ceil(math.log2(max((piece_end - t0_rel) * 1.25 * sampling_frequency, 2.0)))
+        delta_f = sampling_frequency / n_piece
+
+        modes = p.waveform_arguments.get("ModeArray") or tuple(
+            pair for ell, m in _WINDOW_MODES[approximant] for pair in ((ell, m), (ell, -m))
+        )
+        groups: dict[int, list[tuple[int, int]]] = {}
+        for ell, m in modes:  # type: ignore[union-attr]
+            groups.setdefault(abs(int(m)), []).append((int(ell), int(m)))
+        edges = {
+            "lo": None if from_start else -(a - margin_lo),
+            "lo_flat": None if from_start else -(a - 0.5 * margin_lo),
+            "hi_flat": None if to_merger else -(b + 0.5 * margin_hi),
+            "hi": None if to_merger else -(b + margin_hi),
+        }
+        bands = _window_bands(
+            groups=groups,
+            edges=edges,
+            quadrupole_frequency=quadrupole_frequency,
+            start_frequency=plan.start_frequency,
+            nyquist=nyquist,
+            delta_f=delta_f,
+            n_piece=n_piece,
+        )
+        if not bands:
+            return {key: TimeSeries(value, t0=start, sample_rate=sampling_frequency) for key, value in out.items()}
+        k_first = min(band[5] for band in bands)
+        k_last = max(band[6] for band in bands)
+        freqs = np.arange(k_first, k_last + 1) * delta_f
+        total_p, total_c = self._window_spectrum(
+            approximant=approximant,
+            p=p,
+            f_ref=f_ref,
+            freqs=freqs,
+            k_first=k_first,
+            bands=bands,
+            n_groups=len(groups),
+            cutoff_taper=(plan.start_frequency, minimum_frequency),
+        )
+        # Coalescence sits at t = 0 in the frequency-domain convention; move sample 0 of the piece to t0_rel.
+        shift = np.exp(2j * np.pi * freqs * t0_rel)
+        total_p *= shift
+        total_c *= shift
+        for key, total in (("plus", total_p), ("cross", total_c)):
+            out[key] = _window_samples(
+                total=total,
+                k_first=k_first,
+                n_piece=n_piece,
+                offset=offset,
+                n_out=n_out,
+                sampling_frequency=sampling_frequency,
+            )
+        return {key: TimeSeries(value, t0=start, sample_rate=sampling_frequency) for key, value in out.items()}
 
     def pre_coalescence_duration(
         self,

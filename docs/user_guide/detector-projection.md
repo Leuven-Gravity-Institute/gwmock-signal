@@ -280,6 +280,54 @@ you select it. Calling the projection function directly does not: in 32-bit mode
 it raises rather than returning a series that is wrong by ~1% of peak while
 still looking like strain.
 
+## Signals longer than a day
+
+A light binary from a low cutoff lasts days: a 2.46 + 0.45 $M_\odot$ binary from
+2.5 Hz has a $1.05 \times 10^6$ s buffer, about $8.6 \times 10^9$ samples at
+8192 Hz. Such a signal is too long to generate in one buffer and longer than
+one projection call may span. `CBCSimulator.needs_window(params, fs, f_min)`
+says so: it is true when the buffer and the projection's padding at both ends
+exceed `MAX_LINEAR_SIDEREAL_SPAN_SECONDS`. The signal is then simulated one
+time window at a time:
+
+```python
+strain = sim.simulate(
+    params,
+    ["H1", "L1"],
+    sampling_frequency=8192.0,
+    minimum_frequency=2.5,
+    output_grid=grid,
+    window=(segment_start, segment_end),
+)
+```
+
+The LAL backend generates each window by band synthesis. For each co-precessing
+harmonic group $|m|$ it evaluates the frequency-domain model only on the band
+whose stationary-phase times cover the window plus margins, from
+$m/2 \cdot f_{22}(\tau)$. It tapers the band edges, and transforms back at the
+lowest rate the band allows. Memory and time scale with the window and its
+band, so the buffer length no longer matters. The margins are 16 times the
+time–frequency resolution $1/\sqrt{\dot f}$ at each edge. The polarizations
+reach past the window by the projection's padding, then taper to zero, and are
+projected as a whole tapered signal is. With `reference_time` at `coa_time`,
+every window absorbs the solar-system delay at the same time.
+
+Windows are available for the models whose harmonics are named per mode
+(IMRPhenomXPHM, IMRPhenomXHM, IMRPhenomXP, IMRPhenomXAS). Another model refuses
+a signal that needs windows, and every signal short enough to project whole
+takes the whole-buffer path unchanged. A window is projected with
+`earth_rotation` on only.
+
+Measured accuracy against the whole signal, for binaries short enough to
+generate both ways:
+
+- polarizations: $\le 7 \times 10^{-7}$ of peak (6 + 4 $M_\odot$ precessing,
+  2048 Hz), $\le 4 \times 10^{-6}$ (30 + 24 $M_\odot$, 1024 Hz);
+- projected strain: $\le 3 \times 10^{-5}$ of the detector's peak, the largest
+  at the window's edges, the same for `projection_backend="numpy"` and `"jax"`.
+
+A window of the twelve-day binary takes 1 to 10 s and peaks at 1.3 GB.
+
 ## Finite-arm response
 
 LAL, Bilby and PyCBC's default projection treat each detector as a point at its

@@ -228,6 +228,45 @@ class WaveformFactory:
             return False
         return bool(self._backend.tapers_polarizations(name, waveform_arguments, sampling_frequency=sampling_frequency))
 
+    def supports_windows(self, name: str) -> bool:
+        """Return whether model *name* can be generated over a time window (:meth:`generate_window`).
+
+        Only a backend approximant whose backend generates windows; never a custom registration, by
+        the same identity check as :meth:`pre_coalescence_duration`.
+
+        Raises:
+            ValueError: If ``name`` is not registered at all, matching :meth:`get_model`.
+        """
+        if name not in self._models:
+            raise ValueError(f"Waveform model '{name}' not found. Available: {list(self._models.keys())}.")
+        if self._models[name] is not self._backend_models.get(name):
+            return False
+        supports = getattr(self._backend, "supports_windows", None)
+        return bool(supports is not None and supports(name))
+
+    def generate_window(  # noqa: PLR0913 - the window's settings, named at its one call site
+        self,
+        name: str,
+        parameters: dict[str, Any],
+        *,
+        tc: float,
+        window: tuple[float, float],
+        sampling_frequency: float,
+        minimum_frequency: float,
+    ) -> dict[str, TimeSeries]:
+        """Generate the polarizations of model *name* over one GPS time window.
+
+        See the backend's ``generate_td_window``.
+
+        Raises:
+            ValueError: If the model cannot be generated over a window (:meth:`supports_windows`).
+        """
+        if not self.supports_windows(name):
+            raise ValueError(f"Waveform model '{name}' cannot be generated over a time window.")
+        return self._backend.generate_td_window(  # type: ignore[attr-defined]
+            name, tc, sampling_frequency, minimum_frequency, window, **parameters
+        )
+
     def post_coalescence_duration(
         self,
         name: str,
