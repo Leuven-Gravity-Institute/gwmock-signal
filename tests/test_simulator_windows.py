@@ -154,6 +154,14 @@ def test_a_window_of_the_projected_strain_matches_the_whole_projection(projectio
             assert np.max(np.abs(np.asarray(piece.data) - reference)) < 1e-4 * peak, (name, start, end)
 
 
+def test_an_empty_window_is_refused():
+    """A window that ends where it starts holds no samples, and says so."""
+    with pytest.raises(ValueError, match="empty window"):
+        _simulator().simulate(
+            _LONG, _DETECTORS, sampling_frequency=1024.0, minimum_frequency=2.5, window=(_TC - 10.0, _TC - 10.0)
+        )
+
+
 def test_needs_window_refuses_a_long_signal_with_multibanding_on():
     """A signal that needs windows with multibanding left on is refused, naming the thresholds to set."""
     params = {key: value for key, value in _LONG.items() if key != "waveform_arguments"}
@@ -167,7 +175,7 @@ def test_a_long_signal_is_projected_in_blocks_as_in_one_call(monkeypatch, projec
 
     The block length is lowered to 16 s so a 30 + 24 binary from 8 Hz at 1024 Hz (a 256 s buffer) is projected in
     blocks. They start where the waveform's content begins, so the padding at the head of the buffer is not
-    projected. That padding holds no signal, only the transform's wrap-around of the ringdown, largest at the
+    projected. That padding holds the transform's wrap-around of the ringdown, largest at the
     buffer's first samples (1.1e-5 and 2.4e-5 of the detector's peak in H1 and L1) and below 1e-6 of it in the
     10 s before the blocks start. The rest agrees sample for sample to 1e-5 of the peak (measured 4e-6, at the end of the buffer).
     """

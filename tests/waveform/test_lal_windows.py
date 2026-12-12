@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 
 from gwmock_signal.waveform.backends import lal as lal_backend
-from gwmock_signal.waveform.backends.lal import _WINDOW_MODES, LALSimulationBackend
+from gwmock_signal.waveform.backends.lal import _WINDOW_MODES, LALSimulationBackend, window_refusal
 
 _FS = 2048.0
 _F_MIN = 5.0
@@ -251,3 +251,10 @@ def test_a_window_with_multibanding_on_is_refused(approximant, arguments, named)
     params = {**_params(approximant), "waveform_arguments": arguments}
     with pytest.raises(ValueError, match=f"multibanding off.*{named}"):
         backend.generate_td_window(approximant, _TC, _FS, _F_MIN, (_TC - 100.0, _TC - 50.0), **params)
+
+
+@pytest.mark.parametrize("approximant", ["IMRPhenomXP", "IMRPhenomXAS"])
+def test_a_model_without_multibanding_thresholds_is_never_refused_a_window(approximant):
+    """IMRPhenomXP and IMRPhenomXAS read neither threshold, so a window needs none set."""
+    assert window_refusal(approximant, None) is None
+    assert window_refusal(approximant, {"PhenomXPHMThresholdMband": 1e-3}) is None

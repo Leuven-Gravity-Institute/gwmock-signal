@@ -88,7 +88,7 @@ _WINDOW_MODES: dict[str, tuple[tuple[int, int], ...]] = {
 _WINDOW_MULTIBANDING: dict[str, tuple[str, ...]] = {
     "IMRPhenomXPHM": ("PhenomXPHMThresholdMband", "PhenomXHMThresholdMband"),
     "IMRPhenomXHM": ("PhenomXHMThresholdMband",),
-    "IMRPhenomXP": ("PhenomXPHMThresholdMband",),
+    "IMRPhenomXP": (),  # IMRPhenomXP reads neither threshold: its waveform is the same with either set
     "IMRPhenomXAS": (),
 }
 
@@ -759,9 +759,12 @@ class LALSimulationBackend(WaveformBackend):
         """Return the seconds before ``tc`` the generated waveform's content begins.
 
         From the same plan as :meth:`pre_coalescence_duration`, which is where the buffer begins: the buffer is
-        rounded up to its sample count, and what lies before this time holds no signal, only the transform's
-        wrap-around of the ringdown, largest at the buffer's first samples (measured 1e-5 of the peak for a
-        30 + 24 binary from 8 Hz, 3.5e-6 for a binary neutron star from 2.5 Hz). Never more than the buffer holds.
+        rounded up to its sample count, and what lies before this time is padding. It holds the transform's
+        wrap-around of the ringdown at the buffer's first samples and the residue of the conditioning taper,
+        below 1e-4 of the peak for every model measured, the bound used for content left outside a buffer
+        (7.2e-6 for a 30 + 24 binary from 8 Hz at 1024 Hz with IMRPhenomXPHM's multibanding off, 6.4e-5 with it on,
+        3.9e-5 for IMRPhenomNSBH, 3.5e-6 for a binary neutron star from 2.5 Hz). Never more than the buffer
+        holds.
         """
         plan = self._plan(approximant, sampling_frequency, minimum_frequency, **params)
         return min(plan.lead_seconds, plan.merger_index / sampling_frequency)

@@ -476,8 +476,10 @@ class TransientSimulator(GWSimulator):
                 generate whole (:meth:`generate_window_polarizations`, :meth:`CBCSimulator.needs_window`):
                 the polarizations are generated for the window and the projection's margins only, projected
                 with the solar-system delays absorbed at :meth:`timing_reference` as for the whole signal,
-                and the strain returned is the window's, on ``output_grid`` when that is given. ``None``,
-                the default, generates and returns the whole signal.
+                in blocks of :data:`MAX_PROJECTION_BLOCK_SAMPLES`. The strain returned runs from the sample
+                at or before the window's start to the one at or after its end, on ``output_grid`` when that
+                is given and on the lattice through the window's start otherwise. ``None``, the default,
+                generates and returns the whole signal.
             output_grid: A lattice for the projected strain, such as the segment it will be added to;
                 see :func:`~gwmock_signal.projection.network.project_polarizations_to_network`. Without
                 ``background``, the returned strain then starts on it, so it is added to that segment
@@ -486,6 +488,14 @@ class TransientSimulator(GWSimulator):
         Returns:
             ``DetectorStrainStack`` containing the simulated strain for each
             detector in ``detector_names`` order.
+
+        Note:
+            With ``earth_rotation`` on, a signal generated whole whose buffer is longer than
+            :data:`MAX_PROJECTION_BLOCK_SAMPLES` is projected in blocks of that length, from where its
+            content begins (:meth:`~gwmock_signal.waveform.backends.lal.LALSimulationBackend.signal_start_duration`)
+            to the buffer's end: the padding before the content is not projected, so the returned strain
+            starts later than the polarizations' buffer and can be much shorter. A shorter buffer, or any
+            buffer with ``earth_rotation`` off, is projected in one call.
 
         Note:
             Which implementation projects is read from :attr:`projection_backend`, not taken
@@ -510,6 +520,8 @@ class TransientSimulator(GWSimulator):
             finite_arm_length=finite_arm_length,
             caller=f"{type(self).__name__}.simulate",
         )
+        if window is not None and not float(window[1]) > float(window[0]):
+            raise ValueError(f"empty window {window}")
         if window is not None and not resolved_effects.earth_rotation:
             # The fixed-antenna projection evaluates the response at a time it reads from the buffer, which a window
             # would move; a signal long enough to need windows rotates with the Earth anyway.
@@ -813,7 +825,8 @@ class CBCSimulator(TransientSimulator):
             Note the value is where the buffer starts, not where audible signal begins, which makes
             it safe for placement: a segment chosen from it never crops real signal. It includes
             the projection's padding (see :func:`_projected_duration`), because :meth:`simulate`
-            returns the projected strain, which starts that much before the polarizations.
+            returns the projected strain, which starts at most that much before the polarizations' buffer
+            (later for a signal projected in blocks, which starts where its content begins).
         """
         return _projected_duration(
             self._waveform_factory.pre_coalescence_duration(

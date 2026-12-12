@@ -313,9 +313,10 @@ projected as a whole tapered signal is. With `reference_time` at `coa_time`,
 every window absorbs the solar-system delay at the same time.
 
 Windows are available for the models whose harmonics are named per mode
-(IMRPhenomXPHM, IMRPhenomXHM, IMRPhenomXP, IMRPhenomXAS), with their
-multibanding thresholds set to 0 (`PhenomXPHMThresholdMband`,
-`PhenomXHMThresholdMband` in `waveform_arguments`). A frequency sequence is
+(IMRPhenomXPHM, IMRPhenomXHM, IMRPhenomXP, IMRPhenomXAS). IMRPhenomXPHM needs
+both multibanding thresholds set to 0 (`PhenomXPHMThresholdMband`,
+`PhenomXHMThresholdMband` in `waveform_arguments`), IMRPhenomXHM the second;
+IMRPhenomXP and IMRPhenomXAS read neither. A frequency sequence is
 evaluated exactly, while multibanding interpolates the model on its uniform
 grid, so with a threshold left on a window would differ from the whole buffer
 by $\sim 10^{-3}$ of peak through merger. Such a request is refused, naming the
@@ -340,9 +341,10 @@ The rotating projection keeps per-sample intermediates for its whole input:
 about 1.7 kB a sample with `projection_backend="jax"` for three detectors with
 every effect on (2048 s at 8192 Hz: 29 GB). A binary neutron star from 2.5 Hz
 has a buffer of $1.6 \times 10^4$ s or more, which one call cannot project in
-bounded memory. `simulate` therefore projects any signal longer than
-`MAX_PROJECTION_BLOCK_SAMPLES` ($2^{21}$ samples, 256 s at 8192 Hz) in blocks of
-that length, and a window likewise. Each block is projected from its own piece
+bounded memory. With `earth_rotation` on, `simulate` therefore projects any
+signal longer than `MAX_PROJECTION_BLOCK_SAMPLES` ($2^{21}$ samples, 256 s at
+8192 Hz) in blocks of that length, and a window likewise. With `earth_rotation`
+off the projection holds no per-sample rotation and stays one call. Each block is projected from its own piece
 of the polarizations: the block, the projection's margins and a 2 s raised-cosine
 taper to zero beyond them, projected as a whole tapered signal is. Every piece
 has the same length, so one compiled device kernel serves them all. A signal
@@ -350,9 +352,12 @@ generated whole is sliced from its buffer; a window is generated block by block.
 
 The blocks of a signal generated whole start where its content begins, from the
 waveform backend's plan (`signal_start_duration`), and run to the buffer's end.
-The buffer before that is padding up to its sample count and holds no signal,
-only the transform's wrap-around of the ringdown at its first samples (below
-$5 \times 10^{-5}$ of the detector's peak). Skipping it halves the projection of
+The buffer before that is padding up to its sample count. It holds the
+transform's wrap-around of the ringdown at its first samples and the residue of
+the conditioning taper: below $10^{-4}$ of the peak for every model measured,
+the bound used for content left outside a buffer ($7.2 \times 10^{-6}$ for IMRPhenomXPHM
+with multibanding off, $6.4 \times 10^{-5}$ with it on, $3.9 \times 10^{-5}$
+for IMRPhenomNSBH). Skipping it halves the projection of
 a median binary neutron star from 2.5 Hz (8466 s of a 16,384 s buffer: 2099 s
 and 9.6 GB with jax for three detectors at 8192 Hz, two threads).
 
@@ -360,6 +365,11 @@ Block-wise and one-call projection agree to $4 \times 10^{-6}$ of the
 detector's peak where both run (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s
 blocks, numpy and jax alike). A signal of at most `MAX_PROJECTION_BLOCK_SAMPLES`
 takes the one-call path, unchanged, padding included.
+
+The blocks bound the projection's working memory, not its output: the
+polarizations and the returned strain still hold every sample of the signal.
+At 8192 Hz that is 8 bytes a sample per series, so a 65,536 s buffer takes
+4.3 GB for each polarization and 12.9 GB for three detectors' strain.
 
 ## Finite-arm response
 
