@@ -169,6 +169,36 @@ def test_needs_window_refuses_a_long_signal_with_multibanding_on():
         _simulator().needs_window(params, 8192.0, 2.5)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("projection_backend", ["numpy", "jax"])
+def test_a_window_over_several_blocks_matches_the_window_in_one_block(monkeypatch, projection_backend):
+    """A window projected in blocks, each from its own band-synthesized piece, matches it projected in one block.
+
+    A 30 + 24 binary from 8 Hz at 1024 Hz, its last 60 s and ringdown: one block at the default length, then four
+    at 2**14 samples (16 s), seams falling in the inspiral and through merger. At 16 s a piece is many times the
+    merger's timescale and the blocks agree to 2.3e-5 of the detector's peak (measured); at 2**13 samples (8 s) a
+    piece is barely longer than the merger and the agreement falls to 2e-3, so the length is not lowered further.
+    """
+    if projection_backend == "jax":
+        pytest.importorskip("jax")
+    import gwmock_signal.simulator as simulator_module
+
+    simulator = _simulator(projection_backend=projection_backend)
+    fs, f_min = 1024.0, 8.0
+    params = {**_SHORT, "detector_frame_mass_1": 30.0, "detector_frame_mass_2": 24.0}
+    grid = SamplingGrid(_TC - 128.0, fs)
+    window = (_TC - 60.0, _TC + 4.0)
+    kwargs = {"sampling_frequency": fs, "minimum_frequency": f_min, "output_grid": grid, "window": window}
+    one = simulator.simulate(params, _DETECTORS, **kwargs)
+    monkeypatch.setattr(simulator_module, "MAX_PROJECTION_BLOCK_SAMPLES", 2**14)
+    blocks = simulator.simulate(params, _DETECTORS, **kwargs)
+    for name in _DETECTORS:
+        whole, blocked = np.asarray(one[name].data), np.asarray(blocks[name].data)
+        assert float(blocks[name].t0) == float(one[name].t0)
+        assert blocked.size == whole.size == round(64.0 * fs)
+        assert np.max(np.abs(blocked - whole)) < 5e-5 * np.max(np.abs(whole)), name
+
+
 @pytest.mark.parametrize("projection_backend", ["numpy", "jax"])
 def test_a_long_signal_is_projected_in_blocks_as_in_one_call(monkeypatch, projection_backend):
     """Block-wise projection matches the one-call projection, on an output lattice off the polarizations' own.
