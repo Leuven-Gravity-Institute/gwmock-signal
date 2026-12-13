@@ -23,7 +23,7 @@ dependencies = [
   "typer>=0.16.0", # click 8.2 compatibility; the SPEC 0 floor (0.13) predates it
   # numpy and astropy were installed through GWpy; GWpy is now an extra, so they are declared.
   "numpy>=2.2",
-  "astropy>=7.0",
+  "astropy>=7.1.0",
   # Floor 7.26: the built-in detector table (data/lal_detectors.json) must equal LAL's registry,
   # and earlier releases define E2 and E3 (and, before 7.25, I1) differently.
   # The first lalsuite release with a Python 3.15 wheel is 8.0.0, so 3.15 needs that floor.
