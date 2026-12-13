@@ -219,6 +219,10 @@ class _ConditioningPlan:
     #: Seconds before coalescence the waveform's content begins: the inspiral from where the band's first harmonic
     #: enters, its extra cycles and the taper's response. The buffer before it is padding up to its sample count.
     lead_seconds: float
+    #: Seconds after coalescence the waveform's content lasts: the merger and ringdown bounds, the extra cycles and
+    #: the taper's response. The buffer after it (a ``ringdown_fraction`` or pinned length can reserve far more) is
+    #: padding.
+    tail_seconds: float
 
 
 def _sizing_harmonic(approximant: str, waveform_arguments: dict[str, object]) -> int:
@@ -410,11 +414,12 @@ def _window_bands(  # noqa: PLR0913 - the band edges' inputs, named at the one c
 
 
 def _window_samples(  # noqa: PLR0913 - the transform's inputs, named at the one call site
-    *, total: np.ndarray, k_first: int, n_piece: int, offset: int, n_out: int, sampling_frequency: float
+    *, total: np.ndarray, k_first: int, n_piece: int, offset: int, n_out: int, stop: int, sampling_frequency: float
 ) -> np.ndarray:
     """The window's samples of the inverse transform of a band-limited spectrum on a length-``n_piece`` grid.
 
-    ``total`` holds bins ``k_first`` up; piece sample ``i`` is window sample ``i + offset``. Computed by
+    ``total`` holds bins ``k_first`` up; piece sample ``i`` is window sample ``i + offset``. Window samples from
+    ``stop`` on are left zero. Computed by
     polyphase inverse transforms at a rate the band allows: with decimation ``D``, piece sample
     ``j = D q + r`` is the length-``n_piece / D`` inverse transform of the band ramped by
     ``exp(2 pi i k r / n_piece)``, at ``q`` -- exactly the full-length transform's samples, in ``1 / D`` of
@@ -432,7 +437,7 @@ def _window_samples(  # noqa: PLR0913 - the transform's inputs, named at the one
     k = np.arange(k_first, k_last + 1)
     out = np.zeros(n_out)
     first_out, skip = max(offset, 0), max(-offset, 0)  # window sample, piece sample
-    take = max(min(n_out - first_out, n_piece - skip), 0)
+    take = max(min(min(n_out, stop) - first_out, n_piece - skip), 0)
     for r in range(decimation):
         rows = np.arange(skip + (r - skip) % decimation, skip + take, decimation)  # piece samples j = r mod D
         if rows.size == 0:
@@ -788,7 +793,7 @@ class LALSimulationBackend(WaveformBackend):
 
         For a signal too long to generate whole -- a light binary from a low cutoff lasts days, and
         the whole buffer at 8192 Hz is then ~1e10 samples. The result holds the samples at
-        ``window[0] + k / sampling_frequency`` up to ``window[1]``, the same waveform the whole
+        ``window[0] + k / sampling_frequency`` before ``window[1]`` (the end is excluded), the same waveform the whole
         buffer holds there, and zeros where the window lies outside that buffer.
 
         **How.** Each co-precessing harmonic ``|m|`` passes frequency ``m / 2`` times the quadrupole's
@@ -825,7 +830,8 @@ class LALSimulationBackend(WaveformBackend):
         if refusal is not None:
             raise ValueError(refusal)
         start, end = float(window[0]), float(window[1])
-        n_out = round((end - start) * sampling_frequency)
+        # Lattice times before the end; the tolerance keeps an end on the lattice, up to GPS rounding, excluded.
+        n_out = math.ceil((end - start) * sampling_frequency - 1e-6)
         if n_out <= 0:
             raise ValueError(f"empty window {window}")
         lalsimulation = _lalsuite.require("lalsimulation", self.LAL_FEATURE)
@@ -834,7 +840,6 @@ class LALSimulationBackend(WaveformBackend):
             raise ValueError(f"{approximant} would rescale these masses; a window is not generated for it")
         plan = self._plan_resolved(approximant, p, sampling_frequency, minimum_frequency)
         f_ref = self._f_ref if self._f_ref is not None else minimum_frequency
-        nyquist = sampling_frequency / 2.0
         dt = 1.0 / sampling_frequency
         mass1, mass2 = p.mass1 * MSUN, p.mass2 * MSUN
         pre = plan.merger_index * dt  # whole buffer: [tc - pre, tc + post)
@@ -852,15 +857,21 @@ class LALSimulationBackend(WaveformBackend):
             # 1 / sqrt(df/dt) of the quadrupole, with df/dt = (3/8) f / tau at leading order.
             return 1.0 / math.sqrt(0.375 * quadrupole_frequency(time_to_merger) / time_to_merger)
 
-        merger_region = post  # the whole buffer's merger, ringdown and taper allowance after tc
+        # The waveform's merger, ringdown and taper response after tc. The whole buffer may reserve more after it
+        # (ringdown_fraction, a pinned length), which is padding: sizing the piece by it would make a window through
+        # the merger cost a transform as long as that padding.
+        merger_region = min(post, plan.tail_seconds)
         # A window starting inside the merger still needs its band's low edge tapered, at the resolution there:
         # a hard cut would ring over the whole piece.
-        margin_lo = WINDOW_RESOLUTION_MARGINS * resolution(max(-a, merger_region))
+        # A window starting after the merger region's start begins its piece there, as a window through the
+        # merger does: the band's low edge is read from the chirp before coalescence, never after it.
+        a = min(a, -merger_region)
+        margin_lo = WINDOW_RESOLUTION_MARGINS * resolution(-a)
         margin_hi = WINDOW_RESOLUTION_MARGINS * resolution(-b) if -b > merger_region else 0.0
         from_start = a - margin_lo <= -pre  # the window's margin reaches the whole buffer's start
         to_merger = b + margin_hi >= -merger_region
         piece_start = max(a - margin_lo, -pre)
-        piece_end = post if to_merger else b + margin_hi
+        piece_end = merger_region if to_merger else b + margin_hi
         # Sample 0 of the piece on the window's own sample grid, so its samples are the window's: piece
         # sample i is window sample i + offset (offset < 0 when the piece starts before the window).
         offset = math.floor((piece_start - (start - tc)) * sampling_frequency)
@@ -889,7 +900,7 @@ class LALSimulationBackend(WaveformBackend):
             edges=edges,
             quadrupole_frequency=quadrupole_frequency,
             start_frequency=plan.start_frequency,
-            nyquist=nyquist,
+            nyquist=sampling_frequency / 2.0,
             delta_f=delta_f,
             n_piece=n_piece,
         )
@@ -919,6 +930,9 @@ class LALSimulationBackend(WaveformBackend):
                 n_piece=n_piece,
                 offset=offset,
                 n_out=n_out,
+                # The whole buffer ends at tc + post: the window's samples from there on are zero, as they are
+                # where the window starts before the buffer.
+                stop=math.ceil((tc + post - start) * sampling_frequency - 1e-6),
                 sampling_frequency=sampling_frequency,
             )
         return {key: TimeSeries(value, t0=start, sample_rate=sampling_frequency) for key, value in out.items()}
@@ -1035,6 +1049,7 @@ class LALSimulationBackend(WaveformBackend):
             n_samples=n_samples,
             merger_index=n_samples - post_samples,
             lead_seconds=pre,
+            tail_seconds=post,
         )
 
     def generate_td_waveform(

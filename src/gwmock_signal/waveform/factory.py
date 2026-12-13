@@ -288,6 +288,14 @@ class WaveformFactory:
         """
         if not self.supports_windows(name):
             raise ValueError(f"Waveform model '{name}' cannot be generated over a time window.")
+        parameters = dict(parameters)
+        for selector in ("waveform_model", "approximant"):
+            # As the whole-waveform call does: a selector naming this model is consumed, a conflicting one refused.
+            supplied = parameters.pop(selector, None)
+            if supplied is not None and supplied != name:
+                raise ValueError(
+                    f"Registered model {name!r} cannot be called with conflicting approximant {supplied!r}."
+                )
         return self._backend.generate_td_window(  # type: ignore[attr-defined]
             name, tc, sampling_frequency, minimum_frequency, window, **parameters
         )

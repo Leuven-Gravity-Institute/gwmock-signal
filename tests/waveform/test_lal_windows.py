@@ -9,6 +9,7 @@ above their merger frequency, so that the whole buffer itself carries no ringing
 from __future__ import annotations
 
 import math
+import sys
 
 try:
     import lal
@@ -231,7 +232,8 @@ def test_windows_of_a_binary_too_long_to_generate_whole_stay_small():
     # than the steps between adjacent samples inside a window.
     step = abs(float(second["plus"].data[0]) - float(first.data[-1]))
     assert step <= 2 * np.max(np.abs(np.diff(np.asarray(first.data)[-64:])))
-    peak_gb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2
+    # ru_maxrss is in bytes on macOS and in KiB elsewhere.
+    peak_gb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**3 if sys.platform == "darwin" else 1024**2)
     assert peak_gb < 8.0, f"peak memory {peak_gb:.1f} GB"
     assert math.isfinite(peak_gb)
 
@@ -258,3 +260,74 @@ def test_a_model_without_multibanding_thresholds_is_never_refused_a_window(appro
     """IMRPhenomXP and IMRPhenomXAS read neither threshold, so a window needs none set."""
     assert window_refusal(approximant, None) is None
     assert window_refusal(approximant, {"PhenomXPHMThresholdMband": 1e-3}) is None
+
+
+@pytest.mark.requires_lalsuite
+def test_a_window_ending_off_the_sample_grid_holds_every_sample_before_its_end():
+    """A window 1.25 samples long from a sample holds two samples: the end is excluded, never rounded."""
+    backend = LALSimulationBackend(f_ref=2.0)
+    start = _TC - 10.0
+    piece = backend.generate_td_window(
+        "IMRPhenomXAS", _TC, _FS, _F_MIN, (start, start + 1.25 / _FS), **_params("IMRPhenomXAS")
+    )
+    assert piece["plus"].n_samples == 2
+    whole_samples = backend.generate_td_window(
+        "IMRPhenomXAS", _TC, _FS, _F_MIN, (start, start + 2.0 / _FS), **_params("IMRPhenomXAS")
+    )
+    assert whole_samples["plus"].n_samples == 2
+
+
+@pytest.mark.requires_lalsuite
+def test_a_window_past_the_buffer_end_is_zero_there():
+    """The whole buffer ends at tc + post; a window crossing that end is zero from there on, as before the start."""
+    backend = LALSimulationBackend(f_ref=2.0)
+    params = _params("IMRPhenomXAS")
+    whole = backend.generate_td_waveform("IMRPhenomXAS", _TC, _FS, _F_MIN, **params)["plus"]
+    end = float(whole.t0) + whole.n_samples / _FS
+    piece = backend.generate_td_window("IMRPhenomXAS", _TC, _FS, _F_MIN, (end - 1.0, end + 1.0), **params)["plus"]
+    data = np.asarray(piece.data)
+    assert np.all(data[round(1.0 * _FS) :] == 0.0)
+    # The buffer's last second holds only its alternating residue at Nyquist, 1.6e-27 (1.1e-6 of the peak); the
+    # window holds it to within its own size. Starting the piece after coalescence gave 8.4e-4.
+    assert _max_difference(whole, piece) < 2 * _TOLERANCE
+
+
+@pytest.mark.requires_lalsuite
+def test_a_window_through_the_merger_is_not_sized_by_reserved_padding(monkeypatch):
+    """A ringdown_fraction reserving half the buffer after coalescence does not lengthen a merger window's transform."""
+    lengths = []
+    samples = lal_backend._window_samples
+
+    def record(**kwargs):
+        lengths.append(kwargs["n_piece"])
+        return samples(**kwargs)
+
+    monkeypatch.setattr(lal_backend, "_window_samples", record)
+    backend = LALSimulationBackend(f_ref=2.0, ringdown_fraction=0.5)
+    params = _params("IMRPhenomXAS")
+    whole = backend.generate_td_waveform("IMRPhenomXAS", _TC, _FS, _F_MIN, **params)["plus"]
+    post = float(whole.t0) + whole.n_samples / _FS - _TC
+    assert post > 1000.0  # the reserved padding the window must not be sized by
+    piece = backend.generate_td_window("IMRPhenomXAS", _TC, _FS, _F_MIN, (_TC - 50.0, _TC + 2.0), **params)["plus"]
+    assert max(lengths) <= 2**20  # 2**22 when sized by the padding
+    assert _max_difference(whole, piece) < _TOLERANCE
+
+
+@pytest.mark.requires_lalsuite
+def test_a_window_accepts_the_matching_approximant_selector_and_refuses_another(monkeypatch):
+    """As the whole-waveform call does: a selector naming the model is consumed, a conflicting one refused."""
+    from gwmock_signal.waveform import WaveformFactory
+
+    received = {}
+
+    def generate(self, *args, **params):
+        received.update(params)
+        return {}
+
+    monkeypatch.setattr(LALSimulationBackend, "generate_td_window", generate)
+    factory = WaveformFactory(backend=LALSimulationBackend(f_ref=2.0))
+    kwargs = {"tc": _TC, "window": (_TC - 2.0, _TC), "sampling_frequency": _FS, "minimum_frequency": _F_MIN}
+    factory.generate_window("IMRPhenomXAS", {**_params("IMRPhenomXAS"), "approximant": "IMRPhenomXAS"}, **kwargs)
+    assert "approximant" not in received
+    with pytest.raises(ValueError, match="conflicting approximant"):
+        factory.generate_window("IMRPhenomXAS", {**_params("IMRPhenomXAS"), "approximant": "IMRPhenomXHM"}, **kwargs)
