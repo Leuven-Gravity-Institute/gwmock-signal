@@ -104,7 +104,21 @@ def test_a_mismatched_polarization_pair_is_refused_on_the_block_path(monkeypatch
         _toy_simulator(short_cross).simulate(_PARAMS, ["H1", "L1"], sampling_frequency=_FS, minimum_frequency=20.0)
 
 
-def test_a_registered_model_returning_anything_else_is_refused():
+def test_a_multidimensional_polarization_is_refused_on_the_block_path(monkeypatch):
+    """A two-dimensional polarization, which the one-call projection refuses, is refused before any slicing."""
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_PROJECTION_BLOCK_SAMPLES", 16)
+
+    def two_dimensional(**kwargs):
+        plus, cross = _native_toy(**kwargs)
+        stacked = np.stack([np.asarray(plus.data)] * 2)  # samples last, so it is long enough for blocks
+        return (
+            TimeSeries(stacked, t0=plus.t0, sample_rate=plus.sample_rate),
+            TimeSeries(stacked, t0=cross.t0, sample_rate=cross.sample_rate),
+        )
+
+    with pytest.raises(ValueError, match="must be one-dimensional"):
+        _toy_simulator(two_dimensional).simulate(_PARAMS, ["H1", "L1"], sampling_frequency=_FS, minimum_frequency=20.0)
+
     """A bare array has no timing, so it is not a polarization."""
     simulator = _toy_simulator(lambda **_: (np.zeros(8), np.zeros(8)))
 

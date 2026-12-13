@@ -272,6 +272,23 @@ def test_a_block_and_its_margins_stay_within_the_projection_span(monkeypatch):
     assert all(result[name].n_samples == round(300.0 * fs) for name in _DETECTORS)
 
 
+@pytest.mark.parametrize("projection_backend", ["numpy", "jax"])
+def test_a_capped_block_fits_the_projection_span_with_its_padding(monkeypatch, projection_backend):
+    """The cap counts the interpolation padding the projection adds at each end, so the device path accepts it."""
+    if projection_backend == "jax":
+        pytest.importorskip("jax")
+    calls = _record_window_requests(monkeypatch)
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_LINEAR_SIDEREAL_SPAN_SECONDS", 100.0)
+    monkeypatch.setattr("gwmock_signal.projection.network.MAX_LINEAR_SIDEREAL_SPAN_SECONDS", 100.0)
+    fs = 64.0
+    window = (_TC - 300.0, _TC)
+    result = _simulator(projection_backend=projection_backend).simulate(
+        _SHORT, _DETECTORS, sampling_frequency=fs, minimum_frequency=10.0, window=window
+    )
+    assert len(calls) > 3
+    assert all(result[name].n_samples == round(300.0 * fs) for name in _DETECTORS)
+
+
 def test_a_one_shot_mode_array_reaches_every_block(monkeypatch):
     """An iterator of harmonics is read once per simulation, so every block gets the same harmonics."""
     calls = _record_window_requests(monkeypatch)

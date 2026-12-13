@@ -808,7 +808,9 @@ class LALSimulationBackend(WaveformBackend):
 
         **Agreement with the whole buffer.** Where both can be generated, a window matches the whole
         buffer to ~1e-6 of its peak (the tests). It does not reproduce the ringing a whole buffer
-        carries when a binary's merger lies above Nyquist, a hard cut there spread over every sample.
+        carries when a binary's merger lies above Nyquist, a hard cut there spread over every sample: for a
+        6 + 4 solar-mass binary at 512 Hz a merger window then agrees to 2e-6 of the peak, whatever padding a
+        ``ringdown_fraction`` reserves after coalescence.
 
         Args:
             approximant: One of the approximants :meth:`supports_windows` accepts.

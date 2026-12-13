@@ -306,15 +306,17 @@ class TransientSimulator(GWSimulator):
         last = math.ceil((span[1] - lattice) * fs - 1e-9)
         margin = math.ceil((self.window_padding(params, span, fs) + _WINDOW_TAPER_SECONDS) * fs)
         # No longer than the span, so a short window projects only what it returns, and short enough that a piece,
-        # margins included, stays within the rotating projection's span (a concern at low sample rates).
+        # with its margins and the interpolation padding the projection adds at each end, stays within the rotating
+        # projection's span (a concern at low sample rates).
+        edge = math.ceil(edge_padding(fs, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA))
         block = min(
             MAX_PROJECTION_BLOCK_SAMPLES,
             last - first,
-            math.floor(MAX_LINEAR_SIDEREAL_SPAN_SECONDS * fs) - 2 * margin,
+            math.floor(MAX_LINEAR_SIDEREAL_SPAN_SECONDS * fs) - 2 * (margin + edge),
         )
         if block <= 0:
             raise ValueError(
-                f"the projection's margins ({margin / fs:.0f} s each) leave no room for a block within "
+                f"the projection's margins ({(margin + edge) / fs:.0f} s each) leave no room for a block within "
                 f"{MAX_LINEAR_SIDEREAL_SPAN_SECONDS:.0f} s"
             )
         grid = output_grid if output_grid is not None else SamplingGrid(lattice, fs)
@@ -646,11 +648,14 @@ def _taper_ends(series: TimeSeries, seconds: float) -> TimeSeries:
 
 
 def _check_polarization_pair(hp: TimeSeries, hc: TimeSeries) -> None:
-    """Refuse plus and cross polarizations that do not share one length, rate and epoch.
+    """Refuse plus and cross polarizations that are not one-dimensional or do not share one length, rate and epoch.
 
     The block path slices both to the same pieces, zero beyond their ends, so a mismatched pair the one-call
     projection rejects would otherwise be projected.
     """
+    for name, series in (("plus", hp), ("cross", hc)):
+        if np.ndim(series.data) != 1:
+            raise ValueError(f"the {name} polarization must be one-dimensional, got shape {np.shape(series.data)}")
     if (
         hp.n_samples != hc.n_samples
         or float(hp.sample_rate) != float(hc.sample_rate)
