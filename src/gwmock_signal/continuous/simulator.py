@@ -43,10 +43,10 @@ That constraint drives the design of this class:
    ``lalpulsar.Barycenter``'s ``deltaT`` for a detector at the geocentre to 1e-13 s, and the projected
    signal equals the pulsar phase evaluated at the site delay plus that ``deltaT`` to within the
    resampling kernel's error. The residual is in the site term: this package's geocentre-to-detector
-   delay differs from LAL's ``erot`` by **8.7e-07 s** worst case over detectors, sky positions and
+   delay differs from LAL's ``erot`` by **about 1e-06 s** worst case over detectors, sky positions and
    epochs. What remains is nutation, the short-period part of a motion whose secular part
    :func:`~gwmock_signal.projection.sidereal.precess_to_epoch` applies and LAL applies in full. The
-   size fits: nutation's amplitude is ~17 arcseconds, which over an Earth radius is ~5e-07 s. It is a
+   size fits: nutation moves the frame by at most 18.3 arcseconds, which over an Earth radius is 1.9e-06 s. It is a
    near-constant timing offset, so most of it is absorbed into the initial phase; the part that is
    not scales with frequency, reaching about 5e-03 rad at 1 kHz.
 """
