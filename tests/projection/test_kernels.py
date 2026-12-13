@@ -178,13 +178,19 @@ class TestUnderJax:
 
     @pytest.mark.parametrize("code", CODES)
     def test_geometry_matches_numpy(self, code):
-        """Response and location are bit-identical to the NumPy evaluation."""
+        """Response and location agree with the NumPy evaluation to the last place or two.
+
+        Not bit for bit: XLA and NumPy may evaluate the trigonometric functions differently, and
+        on macOS they do.
+        """
         fields = builtin_detectors()[code]
         response, location = kernels.detector_geometry(fields, xp=self.jnp)
         np_response, np_location = kernels.detector_geometry(fields, xp=np)
 
-        np.testing.assert_array_equal(np.asarray(response), np_response)
-        np.testing.assert_array_equal(np.asarray(location), np_location)
+        response_ulp = np.spacing(np.max(np.abs(np_response)))
+        location_ulp = np.spacing(np.max(np.abs(np_location)))
+        np.testing.assert_allclose(np.asarray(response), np_response, rtol=0, atol=4 * response_ulp)
+        np.testing.assert_allclose(np.asarray(location), np_location, rtol=0, atol=4 * location_ulp)
 
     def test_projection_factors_match_numpy(self):
         """Antenna pattern and delay agree with NumPy to the last place or two.
