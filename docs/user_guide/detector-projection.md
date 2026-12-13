@@ -343,11 +343,16 @@ every effect on (2048 s at 8192 Hz: 29 GB). A binary neutron star from 2.5 Hz
 has a buffer of $1.6 \times 10^4$ s or more, which one call cannot project in
 bounded memory. With `earth_rotation` on, `simulate` therefore projects any
 signal longer than `MAX_PROJECTION_BLOCK_SAMPLES` ($2^{21}$ samples, 256 s at
-8192 Hz) in blocks of that length, and a window likewise. With `earth_rotation`
+8192 Hz) in blocks of that length, and a window likewise. A block is never longer
+than the span it covers, so a short window projects little more than itself, and
+at low sample rates it is shortened so that it and its margins stay within the
+rotating projection's 86,400 s. With `earth_rotation`
 off the projection holds no per-sample rotation and stays one call. Each block is projected from its own piece
 of the polarizations: the block, the projection's margins and a 2 s raised-cosine
-taper to zero beyond them, projected as a whole tapered signal is. Every piece
-has the same length, so one compiled device kernel serves them all. A signal
+taper to zero beyond them, projected as a whole tapered signal is. Every piece of
+one call has the same length, so one compiled device kernel serves them all.
+The strain a window or a block-wise projection returns is a crop of the
+projection, so injection treats its ends as untapered. A signal
 generated whole is sliced from its buffer; a window is generated block by block.
 
 The blocks of a signal generated whole start where its content begins, from the

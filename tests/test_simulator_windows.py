@@ -11,10 +11,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from gwmock_signal.injection.core import _inject as simulator_inject
 from gwmock_signal.projection.network import MAX_LINEAR_SIDEREAL_SPAN_SECONDS, _project, _resolve_effects
 from gwmock_signal.projection.resampling import DEFAULT_KAISER_BETA, DEFAULT_SINC_TAPS
 from gwmock_signal.sampling_grid import SamplingGrid
-from gwmock_signal.simulator import CBCSimulator
+from gwmock_signal.simulator import CBCSimulator, _waveform_parameters
+from gwmock_signal.timeseries import TimeSeries
 from gwmock_signal.waveform.backends.lal import LALSimulationBackend
 
 pytestmark = pytest.mark.requires_lalsuite
@@ -181,8 +183,6 @@ def test_a_window_over_several_blocks_matches_the_window_in_one_block(monkeypatc
     """
     if projection_backend == "jax":
         pytest.importorskip("jax")
-    import gwmock_signal.simulator as simulator_module
-
     simulator = _simulator(projection_backend=projection_backend)
     fs, f_min = 1024.0, 8.0
     params = {**_SHORT, "detector_frame_mass_1": 30.0, "detector_frame_mass_2": 24.0}
@@ -190,7 +190,7 @@ def test_a_window_over_several_blocks_matches_the_window_in_one_block(monkeypatc
     window = (_TC - 60.0, _TC + 4.0)
     kwargs = {"sampling_frequency": fs, "minimum_frequency": f_min, "output_grid": grid, "window": window}
     one = simulator.simulate(params, _DETECTORS, **kwargs)
-    monkeypatch.setattr(simulator_module, "MAX_PROJECTION_BLOCK_SAMPLES", 2**14)
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_PROJECTION_BLOCK_SAMPLES", 2**14)
     blocks = simulator.simulate(params, _DETECTORS, **kwargs)
     for name in _DETECTORS:
         whole, blocked = np.asarray(one[name].data), np.asarray(blocks[name].data)
@@ -211,18 +211,14 @@ def test_a_long_signal_is_projected_in_blocks_as_in_one_call(monkeypatch, projec
     """
     if projection_backend == "jax":
         pytest.importorskip("jax")
-    import gwmock_signal.simulator as simulator_module
-
     simulator = _simulator(projection_backend=projection_backend)
     fs, f_min = 1024.0, 8.0
     params = {**_SHORT, "detector_frame_mass_1": 30.0, "detector_frame_mass_2": 24.0}
     grid = SamplingGrid(_TC - 128.0 + 0.3 / fs, fs)
     one = simulator.simulate(params, _DETECTORS, sampling_frequency=fs, minimum_frequency=f_min, output_grid=grid)
-    monkeypatch.setattr(simulator_module, "MAX_PROJECTION_BLOCK_SAMPLES", 2**14)
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_PROJECTION_BLOCK_SAMPLES", 2**14)
     blocks = simulator.simulate(params, _DETECTORS, sampling_frequency=fs, minimum_frequency=f_min, output_grid=grid)
-    lead = simulator._waveform_factory.signal_start_duration(
-        "IMRPhenomXPHM", fs, f_min, **simulator_module._waveform_parameters(params)
-    )
+    lead = simulator._waveform_factory.signal_start_duration("IMRPhenomXPHM", fs, f_min, **_waveform_parameters(params))
     for name in _DETECTORS:
         whole, blocked = np.asarray(one[name].data), np.asarray(blocks[name].data)
         peak = np.max(np.abs(whole))
@@ -239,3 +235,73 @@ def test_a_long_signal_is_projected_in_blocks_as_in_one_call(monkeypatch, projec
         assert np.max(np.abs(whole[skip - round(10 * fs) : skip])) < 1e-6 * peak, name
         n = min(whole.size - skip, blocked.size)
         assert np.max(np.abs(blocked[:n] - whole[skip : skip + n])) < 1e-5 * peak, name
+
+
+def _record_window_requests(monkeypatch) -> list[tuple[int, tuple]]:
+    """Replace window generation by zeros, recording each request's sample count and the harmonics it reads."""
+    calls: list[tuple[int, tuple]] = []
+
+    def generate(self, params, sampling_frequency, minimum_frequency, window):
+        n = round((window[1] - window[0]) * sampling_frequency)
+        calls.append((n, tuple(params["waveform_arguments"].get("ModeArray") or ())))
+        zeros = TimeSeries(np.zeros(n), t0=window[0], sample_rate=sampling_frequency)
+        return zeros, zeros
+
+    monkeypatch.setattr(CBCSimulator, "generate_window_polarizations", generate)
+    return calls
+
+
+def test_a_short_window_generates_only_a_little_more_than_itself(monkeypatch):
+    """The block is no longer than the window: one second is not padded to a full block of 2**21 samples."""
+    calls = _record_window_requests(monkeypatch)
+    fs = 1024.0
+    _simulator().simulate(_SHORT, _DETECTORS, sampling_frequency=fs, minimum_frequency=10.0, window=(_TC - 1.0, _TC))
+    assert len(calls) == 1
+    assert calls[0][0] < round(30.0 * fs)  # the second, the projection's margins and the tapers
+
+
+def test_a_block_and_its_margins_stay_within_the_projection_span(monkeypatch):
+    """At a low rate a block of 2**21 samples would outlast the rotating projection's span; it is cut to fit."""
+    calls = _record_window_requests(monkeypatch)
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_LINEAR_SIDEREAL_SPAN_SECONDS", 100.0)
+    fs = 64.0
+    window = (_TC - 300.0, _TC)
+    result = _simulator().simulate(_SHORT, _DETECTORS, sampling_frequency=fs, minimum_frequency=10.0, window=window)
+    assert len(calls) > 3
+    assert all(n <= round(100.0 * fs) for n, _ in calls)
+    assert all(result[name].n_samples == round(300.0 * fs) for name in _DETECTORS)
+
+
+def test_a_one_shot_mode_array_reaches_every_block(monkeypatch):
+    """An iterator of harmonics is read once per simulation, so every block gets the same harmonics."""
+    calls = _record_window_requests(monkeypatch)
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_PROJECTION_BLOCK_SAMPLES", 2**12)
+    modes = iter([(2, 2), (2, -2)])
+    params = {**_SHORT, "waveform_arguments": {**_ARGUMENTS, "ModeArray": modes}}
+    _simulator().simulate(
+        params, _DETECTORS, sampling_frequency=1024.0, minimum_frequency=10.0, window=(_TC - 20.0, _TC)
+    )
+    assert len(calls) > 1
+    assert all(harmonics == ((2, 2), (2, -2)) for _, harmonics in calls)
+    assert params["waveform_arguments"]["ModeArray"] is modes  # the caller's mapping is left as it was
+
+
+def test_a_window_is_injected_as_an_untapered_crop(monkeypatch):
+    """A window can cut through the signal, so injection does not treat its ends as tapered to zero."""
+    _record_window_requests(monkeypatch)
+    flags = []
+    inject = simulator_inject
+
+    def record(*args, **kwargs):
+        flags.append(kwargs["tapered"])
+        return inject(*args, **kwargs)
+
+    monkeypatch.setattr("gwmock_signal.simulator._inject", record)
+    fs = 1024.0
+    background = {
+        name: TimeSeries(np.zeros(round(4.0 * fs)), t0=_TC - 4.0 + 0.5 / fs, sample_rate=fs) for name in _DETECTORS
+    }
+    _simulator().simulate(
+        _SHORT, _DETECTORS, background, sampling_frequency=fs, minimum_frequency=10.0, window=(_TC - 4.0, _TC)
+    )
+    assert flags == [False, False]

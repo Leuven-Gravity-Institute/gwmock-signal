@@ -285,14 +285,16 @@ class TransientSimulator(GWSimulator):
         effects: ProjectionEffects,
         output_grid: SamplingGrid | None,
     ) -> dict[str, TimeSeries]:
-        """Project the part of a signal over *span* in blocks of :data:`MAX_PROJECTION_BLOCK_SAMPLES` samples.
+        """Project the part of a signal over *span* in blocks of at most :data:`MAX_PROJECTION_BLOCK_SAMPLES` samples.
 
         The rotating projection holds per-sample intermediates for its whole input, about 1.7 kB a sample for
         three detectors with every effect on, so a signal hours long cannot be projected in one call. Each
         block is projected from its own piece of the polarizations: the block, the projection's margins
         (:meth:`window_padding`) and a raised-cosine taper to zero beyond them, so the piece is projected as a
-        whole tapered signal is and the taper never reaches the samples the block keeps. Every piece has the
-        same length, so a compiled device kernel serves them all. ``piece(start, n)`` returns the
+        whole tapered signal is and the taper never reaches the samples the block keeps. A block is no longer
+        than *span*, nor than lets its piece fit the rotating projection's
+        :data:`~gwmock_signal.projection.network.MAX_LINEAR_SIDEREAL_SPAN_SECONDS`. Every piece of one call has
+        the same length, so a compiled device kernel serves them all. ``piece(start, n)`` returns the
         polarizations' ``n`` samples from GPS ``start``.
 
         The blocks lie on the lattice through *lattice* (the output grid's epoch, else the signal's), and the
@@ -300,10 +302,21 @@ class TransientSimulator(GWSimulator):
         ``span[1]``, on ``output_grid`` when that is given.
         """
         fs = float(sampling_frequency)
-        block = MAX_PROJECTION_BLOCK_SAMPLES
         first = math.floor((span[0] - lattice) * fs + 1e-9)
         last = math.ceil((span[1] - lattice) * fs - 1e-9)
         margin = math.ceil((self.window_padding(params, span, fs) + _WINDOW_TAPER_SECONDS) * fs)
+        # No longer than the span, so a short window projects only what it returns, and short enough that a piece,
+        # margins included, stays within the rotating projection's span (a concern at low sample rates).
+        block = min(
+            MAX_PROJECTION_BLOCK_SAMPLES,
+            last - first,
+            math.floor(MAX_LINEAR_SIDEREAL_SPAN_SECONDS * fs) - 2 * margin,
+        )
+        if block <= 0:
+            raise ValueError(
+                f"the projection's margins ({margin / fs:.0f} s each) leave no room for a block within "
+                f"{MAX_LINEAR_SIDEREAL_SPAN_SECONDS:.0f} s"
+            )
         grid = output_grid if output_grid is not None else SamplingGrid(lattice, fs)
         blocks: dict[str, list[np.ndarray]] = {}
         for start_index in range(first, last, block):
@@ -476,7 +489,7 @@ class TransientSimulator(GWSimulator):
                 generate whole (:meth:`generate_window_polarizations`, :meth:`CBCSimulator.needs_window`):
                 the polarizations are generated for the window and the projection's margins only, projected
                 with the solar-system delays absorbed at :meth:`timing_reference` as for the whole signal,
-                in blocks of :data:`MAX_PROJECTION_BLOCK_SAMPLES`. The strain returned runs from the sample
+                in blocks of at most :data:`MAX_PROJECTION_BLOCK_SAMPLES`. The strain returned runs from the sample
                 at or before the window's start to the one at or after its end, on ``output_grid`` when that
                 is given and on the lattice through the window's start otherwise. ``None``, the default,
                 generates and returns the whole signal.
@@ -503,6 +516,7 @@ class TransientSimulator(GWSimulator):
             agree to ~1e-10 of peak, so it is not a per-call decision about the answer.
         """
         self._validate_params(params)
+        params = _with_mode_array_read(params)
 
         # Validate projection keys before direct params[...] access.
         # _validate_params only checks subclass-defined required_params. Non-CBC subclasses can pass validation and then fail mid-pipeline with KeyError.
@@ -541,6 +555,7 @@ class TransientSimulator(GWSimulator):
                 # buffer before it is padding to a transform length, more than half of a long buffer) to the
                 # buffer's end, and the projection's padding on both sides.
                 hp, hc = as_timeseries(hp), as_timeseries(hc)
+                _check_polarization_pair(hp, hc)
                 edge = edge_padding(sampling_frequency, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) / float(
                     sampling_frequency
                 )
@@ -552,7 +567,7 @@ class TransientSimulator(GWSimulator):
                     sampling_frequency=sampling_frequency,
                     **project,
                 )
-                tapered = True
+                tapered = False  # a crop of the projection: its ends are not tapered to zero
             else:
                 projected = _project(
                     {"plus": hp, "cross": hc},
@@ -580,7 +595,7 @@ class TransientSimulator(GWSimulator):
                 sampling_frequency=sampling_frequency,
                 **project,
             )
-            tapered = True
+            tapered = False  # a window can cut through the signal, so its ends are not tapered to zero
         if background is None:
             return DetectorStrainStack.from_mapping(str_names, projected)
         backgrounds = {name: as_timeseries(background[name]) for name in str_names}
@@ -630,6 +645,24 @@ def _taper_ends(series: TimeSeries, seconds: float) -> TimeSeries:
     return series.with_data(np.asarray(series.data) * window)
 
 
+def _check_polarization_pair(hp: TimeSeries, hc: TimeSeries) -> None:
+    """Refuse plus and cross polarizations that do not share one length, rate and epoch.
+
+    The block path slices both to the same pieces, zero beyond their ends, so a mismatched pair the one-call
+    projection rejects would otherwise be projected.
+    """
+    if (
+        hp.n_samples != hc.n_samples
+        or float(hp.sample_rate) != float(hc.sample_rate)
+        or not math.isclose(float(hp.t0), float(hc.t0), rel_tol=0.0, abs_tol=1e-9)
+    ):
+        raise ValueError(
+            "plus and cross polarizations must share length, sample rate and t0; got "
+            f"{hp.n_samples} and {hc.n_samples} samples at {float(hp.sample_rate)} and {float(hc.sample_rate)} Hz "
+            f"from {float(hp.t0)} and {float(hc.t0)}"
+        )
+
+
 def _sample_count(series: TimeSeries | gwpy.timeseries.TimeSeries) -> int:
     """Return the number of samples in *series*, the package's ``TimeSeries`` or GWpy's."""
     return series.n_samples if isinstance(series, TimeSeries) else len(series)
@@ -673,6 +706,24 @@ def _projected_duration(buffer_duration: float | None, sampling_frequency: float
     return float(buffer_duration) + edge_padding(sampling_frequency, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) / float(
         sampling_frequency
     )
+
+
+def _with_mode_array_read(params: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return *params* with a ``ModeArray`` given as a one-shot iterable read into a tuple, the caller's mapping intact.
+
+    One simulation reads the parameters several times (generation, the content's start, each block's
+    window); an iterator would be empty after the first, and the later reads would fall back to the default
+    harmonics.
+    """
+    arguments = params.get("waveform_arguments")
+    modes = arguments.get("ModeArray") if isinstance(arguments, Mapping) else None
+    if modes is None or isinstance(modes, (tuple, list)):
+        return params
+    try:
+        pairs = tuple((int(ell), int(m)) for ell, m in modes)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"ModeArray must be an iterable of (l, m) pairs, got {modes!r}") from exc
+    return {**params, "waveform_arguments": {**arguments, "ModeArray": pairs}}
 
 
 def _waveform_parameters(params: Mapping[str, Any]) -> dict[str, Any]:
