@@ -303,9 +303,9 @@ def precess_to_epoch(
     below the effect being corrected. The caller passes a reference epoch.
 
     **What it does not include** is nutation, the short-period part of the same motion, which LAL
-    adds separately. Leaving it out is what remains of the disagreement: 8.7e-07 s worst case,
-    against 1.8e-04 s before this rotation, so the correction removes a factor of 204 and the
-    residue is nutation-scale (its amplitude is ~17 arcseconds).
+    adds separately. Leaving it out is what remains of the disagreement: 0.9e-06 to 1.0e-06 s worst
+    case, against 1.8e-04 s before this rotation, so the correction removes a factor of about 200 and
+    the residue is nutation-scale (at most 18.3 arcseconds, 1.9e-06 s over an Earth radius).
 
     Args:
         right_ascension: J2000 right ascension in radians, scalar or array.

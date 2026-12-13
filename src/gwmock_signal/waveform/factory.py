@@ -228,6 +228,78 @@ class WaveformFactory:
             return False
         return bool(self._backend.tapers_polarizations(name, waveform_arguments, sampling_frequency=sampling_frequency))
 
+    def supports_windows(self, name: str) -> bool:
+        """Return whether model *name* can be generated over a time window (:meth:`generate_window`).
+
+        Only a backend approximant whose backend generates windows; never a custom registration, by
+        the same identity check as :meth:`pre_coalescence_duration`.
+
+        Raises:
+            ValueError: If ``name`` is not registered at all, matching :meth:`get_model`.
+        """
+        if name not in self._models:
+            raise ValueError(f"Waveform model '{name}' not found. Available: {list(self._models.keys())}.")
+        if self._models[name] is not self._backend_models.get(name):
+            return False
+        supports = getattr(self._backend, "supports_windows", None)
+        return bool(supports is not None and supports(name))
+
+    def signal_start_duration(
+        self, name: str, sampling_frequency: float, minimum_frequency: float, **params: object
+    ) -> float | None:
+        """Return how long before ``tc`` the content of model *name*'s buffer begins, or ``None`` if unknown.
+
+        Later than :meth:`pre_coalescence_duration` when the backend pads the buffer to a transform length.
+        ``None`` for a custom registration, by the same identity check, and for a backend that cannot say.
+
+        Raises:
+            ValueError: If ``name`` is not registered at all, matching :meth:`get_model`.
+        """
+        if name not in self._models:
+            raise ValueError(f"Waveform model '{name}' not found. Available: {list(self._models.keys())}.")
+        if self._models[name] is not self._backend_models.get(name):
+            return None
+        start = getattr(self._backend, "signal_start_duration", None)
+        return None if start is None else start(name, sampling_frequency, minimum_frequency, **params)
+
+    def window_refusal(self, name: str, waveform_arguments: Mapping[str, Any] | None) -> str | None:
+        """Why model *name* with *waveform_arguments* cannot be generated over a time window, or ``None``."""
+        if not self.supports_windows(name):
+            return f"{name} cannot be generated in time windows"
+        refusal = getattr(self._backend, "window_refusal", None)
+        return None if refusal is None else refusal(name, waveform_arguments)
+
+    def generate_window(  # noqa: PLR0913 - the window's settings, named at its one call site
+        self,
+        name: str,
+        parameters: dict[str, Any],
+        *,
+        tc: float,
+        window: tuple[float, float],
+        sampling_frequency: float,
+        minimum_frequency: float,
+    ) -> dict[str, TimeSeries]:
+        """Generate the polarizations of model *name* over one GPS time window.
+
+        See the backend's ``generate_td_window``.
+
+        Raises:
+            ValueError: If the model cannot be generated over a window (:meth:`supports_windows`).
+        """
+        if not self.supports_windows(name):
+            raise ValueError(f"Waveform model '{name}' cannot be generated over a time window.")
+        parameters = dict(parameters)
+        for selector in ("waveform_model", "approximant"):
+            # As the whole-waveform call does: a selector naming this model is consumed, a conflicting one refused.
+            supplied = parameters.pop(selector, None)
+            if supplied is not None and supplied != name:
+                raise ValueError(
+                    f"Registered model {name!r} cannot be called with conflicting approximant {supplied!r}."
+                )
+        return self._backend.generate_td_window(  # type: ignore[attr-defined]
+            name, tc, sampling_frequency, minimum_frequency, window, **parameters
+        )
+
     def post_coalescence_duration(
         self,
         name: str,

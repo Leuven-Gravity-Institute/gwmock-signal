@@ -77,7 +77,48 @@ def test_a_cbc_background_of_either_kind_gives_the_same_strain(model):
     assert isinstance(native["H1"], NativeTimeSeries)
 
 
-def test_a_registered_model_returning_anything_else_is_refused():
+@pytest.mark.requires_gwpy
+def test_a_gwpy_model_too_long_for_one_projection_is_projected_in_blocks(monkeypatch):
+    """A model returning GWpy series takes the block-wise projection as one returning native series does."""
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_PROJECTION_BLOCK_SAMPLES", 16)
+    kwargs = {"sampling_frequency": _FS, "minimum_frequency": 20.0}
+
+    native = _toy_simulator(_native_toy).simulate(_PARAMS, ["H1", "L1"], **kwargs)
+    gwpy = _toy_simulator(_gwpy_toy).simulate(_PARAMS, ["H1", "L1"], **kwargs)
+
+    for name in ("H1", "L1"):
+        assert float(gwpy[name].t0) == float(native[name].t0)
+        assert np.array_equal(np.asarray(gwpy[name].data), np.asarray(native[name].data))
+        assert np.any(np.asarray(native[name].data) != 0.0)
+
+
+def test_a_mismatched_polarization_pair_is_refused_on_the_block_path(monkeypatch):
+    """Slicing both polarizations to the same blocks would hide a cross shorter than the plus; it is refused."""
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_PROJECTION_BLOCK_SAMPLES", 16)
+
+    def short_cross(**kwargs):
+        plus, cross = _native_toy(**kwargs)
+        return plus, TimeSeries(np.asarray(cross.data)[:32], t0=cross.t0, sample_rate=cross.sample_rate)
+
+    with pytest.raises(ValueError, match="must share length, sample rate and t0"):
+        _toy_simulator(short_cross).simulate(_PARAMS, ["H1", "L1"], sampling_frequency=_FS, minimum_frequency=20.0)
+
+
+def test_a_multidimensional_polarization_is_refused_on_the_block_path(monkeypatch):
+    """A two-dimensional polarization, which the one-call projection refuses, is refused before any slicing."""
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_PROJECTION_BLOCK_SAMPLES", 16)
+
+    def two_dimensional(**kwargs):
+        plus, cross = _native_toy(**kwargs)
+        stacked = np.stack([np.asarray(plus.data)] * 2)  # samples last, so it is long enough for blocks
+        return (
+            TimeSeries(stacked, t0=plus.t0, sample_rate=plus.sample_rate),
+            TimeSeries(stacked, t0=cross.t0, sample_rate=cross.sample_rate),
+        )
+
+    with pytest.raises(ValueError, match="must be one-dimensional"):
+        _toy_simulator(two_dimensional).simulate(_PARAMS, ["H1", "L1"], sampling_frequency=_FS, minimum_frequency=20.0)
+
     """A bare array has no timing, so it is not a polarization."""
     simulator = _toy_simulator(lambda **_: (np.zeros(8), np.zeros(8)))
 

@@ -280,6 +280,106 @@ you select it. Calling the projection function directly does not: in 32-bit mode
 it raises rather than returning a series that is wrong by ~1% of peak while
 still looking like strain.
 
+## Signals longer than a day
+
+A light binary from a low cutoff lasts days: a 2.46 + 0.45 $M_\odot$ binary from
+2.5 Hz has a $1.05 \times 10^6$ s buffer, about $8.6 \times 10^9$ samples at
+8192 Hz. Such a signal is too long to generate in one buffer and longer than
+one projection call may span. `CBCSimulator.needs_window(params, fs, f_min)`
+says so: it is true when the buffer and the projection's padding at both ends
+exceed `MAX_LINEAR_SIDEREAL_SPAN_SECONDS`. The signal is then simulated one
+time window at a time:
+
+```python
+strain = sim.simulate(
+    params,
+    ["H1", "L1"],
+    sampling_frequency=8192.0,
+    minimum_frequency=2.5,
+    output_grid=grid,
+    window=(segment_start, segment_end),
+)
+```
+
+The LAL backend generates each window by band synthesis. For each co-precessing
+harmonic group $|m|$ it evaluates the frequency-domain model only on the band
+whose stationary-phase times cover the window plus margins, from
+$m/2 \cdot f_{22}(\tau)$. It tapers the band edges, and transforms back at the
+lowest rate the band allows. Memory and time scale with the window and its
+band, so the buffer length no longer matters. The margins are 16 times the
+time–frequency resolution $1/\sqrt{\dot f}$ at each edge. The polarizations
+reach past the window by the projection's padding, then taper to zero, and are
+projected as a whole tapered signal is. With `reference_time` at `coa_time`,
+every window absorbs the solar-system delay at the same time.
+
+Windows are available for the models whose harmonics are named per mode
+(IMRPhenomXPHM, IMRPhenomXHM, IMRPhenomXP, IMRPhenomXAS). IMRPhenomXPHM needs
+both multibanding thresholds set to 0 (`PhenomXPHMThresholdMband`,
+`PhenomXHMThresholdMband` in `waveform_arguments`), IMRPhenomXHM the second;
+IMRPhenomXP and IMRPhenomXAS read neither. A frequency sequence is
+evaluated exactly, while multibanding interpolates the model on its uniform
+grid, so with a threshold left on a window would differ from the whole buffer
+by $\sim 10^{-3}$ of peak through merger. Such a request is refused, naming the
+thresholds to set; a `ModeArray` does not turn multibanding off. Another model
+refuses a signal that needs windows. A window is projected with
+`earth_rotation` on only.
+
+Measured accuracy against the whole signal, for binaries short enough to
+generate both ways:
+
+- polarizations: $\le 7 \times 10^{-7}$ of peak (6 + 4 $M_\odot$ precessing,
+  2048 Hz), $\le 4 \times 10^{-6}$ (30 + 24 $M_\odot$, 1024 Hz);
+- projected strain: $\le 3 \times 10^{-5}$ of the detector's peak, the same for
+  `projection_backend="numpy"` and `"jax"`.
+
+Generating a 2048 s window of the twelve-day binary takes 1 to 10 s and peaks
+at 1.3 GB; projecting it costs what any 2048 s projection costs (below).
+
+## Long signals are projected in blocks
+
+The rotating projection keeps per-sample intermediates for its whole input:
+about 1.7 kB a sample with `projection_backend="jax"` for three detectors with
+every effect on (2048 s at 8192 Hz: 29 GB). A binary neutron star from 2.5 Hz
+has a buffer of $1.6 \times 10^4$ s or more, which one call cannot project in
+bounded memory. With `earth_rotation` on, `simulate` therefore projects any
+signal longer than `MAX_PROJECTION_BLOCK_SAMPLES` ($2^{21}$ samples, 256 s at
+8192 Hz) in blocks of that length, and a window likewise. A block is never longer
+than the span it covers, so a short window projects little more than itself, and
+at low sample rates it is shortened so that it and its margins stay within the
+rotating projection's 86,400 s. With `earth_rotation`
+off the projection holds no per-sample rotation and stays one call. Each block is projected from its own piece
+of the polarizations: the block, the projection's margins and a 2 s raised-cosine
+taper to zero beyond them, projected as a whole tapered signal is. Every piece of
+one call has the same length, so one compiled device kernel serves them all.
+The strain a window or a block-wise projection returns is a crop of the
+projection, so injection treats its ends as untapered. A signal
+generated whole is sliced from its buffer; a window is generated block by block.
+
+The blocks of a signal generated whole start where its content begins, from the
+waveform backend's plan (`signal_start_duration`), and run to the buffer's end.
+The buffer before that is padding up to its sample count. It holds the
+transform's wrap-around of the ringdown at its first samples and the residue of
+the conditioning taper: below $10^{-4}$ of the peak for every model measured,
+the bound used for content left outside a buffer ($7.2 \times 10^{-6}$ for IMRPhenomXPHM
+with multibanding off, $6.4 \times 10^{-5}$ with it on, $3.9 \times 10^{-5}$
+for IMRPhenomNSBH). Skipping it halves the projection of
+a median binary neutron star from 2.5 Hz (8466 s of a 16,384 s buffer: 2099 s
+and 9.6 GB with jax for three detectors at 8192 Hz, two threads).
+
+Block-wise and one-call projection agree to $4 \times 10^{-6}$ of the
+detector's peak where both run (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s
+blocks, numpy and jax alike). A signal of at most `MAX_PROJECTION_BLOCK_SAMPLES`
+takes the one-call path, unchanged, padding included.
+
+The blocks bound the projection's working memory, not the generation's or the
+output's. Generating a buffer whole peaks at about 68 bytes a sample (measured:
+9.18 GB for the median binary neutron star's 16,384 s buffer at 8192 Hz,
+$1.34 \times 10^8$ samples), from the one-sided spectra and the conditioning
+copies; the projection adds nothing to that peak. Storing the result takes
+8 bytes a sample per series. For a 65,536 s buffer at 8192 Hz that is about
+37 GB to generate (an estimate, scaled from the measured peak) and 4.3 GB for
+each polarization and 12.9 GB for three detectors' strain once generated.
+
 ## Finite-arm response
 
 LAL, Bilby and PyCBC's default projection treat each detector as a point at its

@@ -213,7 +213,7 @@ _KERNEL_CACHE_SIZE = 64
 #: of delay, of Astropy from 2005 to 2026 (that module gives the survey), over spans up to a day. The name is kept because callers
 #: import it.
 #:
-#: The projection still carries a known 8.7e-07 s worst-case disagreement with
+#: The projection still carries a known ~1e-06 s worst-case disagreement with
 #: ``lalpulsar.Barycenter``, from omitting nutation where LAL includes it, so a day-long span sits
 #: four orders of magnitude below a systematic this code knowingly accepts. (It was 1.8e-04 s and
 #: six orders before the source direction was precessed into the frame of date; the budget tightened

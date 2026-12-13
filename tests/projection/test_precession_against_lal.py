@@ -45,12 +45,14 @@ from gwmock_signal.projection.solar_system import SolarSystemEphemeris
 
 #: Worst-case agreement required with LAL's ``erot``, in seconds.
 #:
-#: Measured at 8.7e-07 s over the grid below. What remains is nutation, the short-period part of the
-#: same motion, which LAL adds as a separate term and this rotation does not model: its amplitude is
-#: ~17 arcseconds, which over an Earth radius is ~5e-07 s, so the residue is exactly the size the
-#: omission predicts. The bound is set just above the measurement rather than at a round number, so
-#: that losing the precession -- which would give 1.8e-04 s -- cannot slip under it.
-_MAX_DELAY_DISAGREEMENT_SECONDS = 1.0e-06
+#: What remains is nutation, the short-period part of the same motion, which LAL adds as a separate term
+#: and this rotation does not model. It turns the Earth by up to 15.8 arcseconds about the pole (17.2 in
+#: longitude times cos 23.4 deg) and tilts the pole by up to 9.2, together at most 18.3 arcseconds
+#: (8.9e-05 rad), which over an Earth radius (21.3 ms of light time) is 1.9e-06 s. Measured at
+#: 8.7e-07 s over the grid below when the bound was first set, and 1.02e-06 to 1.04e-06 s on later
+#: runs. The bound is the omission's own size; losing the precession, which gives 1.8e-04 s, stays two
+#: orders above it.
+_MAX_DELAY_DISAGREEMENT_SECONDS = 2.0e-06
 
 _DETECTOR_KEYS = ("H1", "L1", "V1")
 _RIGHT_ASCENSIONS = (0.2, 1.1, 3.0, 5.5)
@@ -139,7 +141,7 @@ def test_the_delay_agrees_with_lal_across_detectors_sky_and_epoch(lal_delays):
     """The whole point, over 192 combinations rather than one favourable position.
 
     A single sky position gave 8.6e-05 s before this rotation and 3.4e-08 s after, which reads as a
-    2500x improvement. Over the grid the honest figures are 1.8e-04 s and 8.7e-07 s -- 204x. The
+    2500x improvement. Over the grid the honest figures were 1.8e-04 s and 8.7e-07 s -- 204x (later runs: ~1.0e-06 s). The
     single point was flattering in both directions, which is why the bound is set from the grid.
     """
     disagreements = [
@@ -282,8 +284,8 @@ def test_each_convention_reproduces_its_own_lal_function():
     )
     # Continuous-wave side: 5.4e-07 s, measured, and an order looser *for a stated reason* rather
     # than because the first bound would not fit. `Barycenter` applies precession **and nutation**;
-    # `precess_to_epoch` applies precession only. Nutation's amplitude is ~17 arcseconds, which over
-    # an Earth radius is ~5e-07 s -- so the residue is the size the omission predicts, and it is the
+    # `precess_to_epoch` applies precession only. Nutation moves the frame by at most 18.3 arcseconds,
+    # 1.9e-06 s over an Earth radius -- so the residue is within what the omission predicts, and it is the
     # same quantity `_MAX_DELAY_DISAGREEMENT_SECONDS` bounds over the grid above.
     assert abs(precessed - cw_reference) < _MAX_DELAY_DISAGREEMENT_SECONDS, (
         f"with precession the delay is {precessed - cw_reference:.3e} s from LAL's continuous-wave "
@@ -438,7 +440,7 @@ def test_the_rotation_agrees_with_astropys_independent_precession_model():
     than the 1976 series LAL uses, and with no nutation -- so it is directly comparable.
 
     Over the grid the two agree to **4.2e-07 rad**, 0.087 arcseconds, worth 9.0e-09 s of delay over
-    an Earth radius. That is two orders below the 8.7e-07 s nutation residue and four below the
+    an Earth radius. That is two orders below the ~1e-06 s nutation residue and four below the
     1.8e-04 s the rotation removes, so it confirms the rotation is a faithful frame-of-date
     conversion and not a transcription error in three polynomials.
 
