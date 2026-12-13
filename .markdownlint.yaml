@@ -41,3 +41,9 @@ MD046:
 
 # Disable only one top-level heading
 MD025: false
+
+# Cross-references to the API pages are resolved by mkdocs-autorefs at build time,
+# so MD052 cannot see their targets. markdownlint matches labels in lower case.
+MD052:
+    ignored_labels:
+        - gwmock_signal.waveform.waveformbackend.pre_coalescence_duration
