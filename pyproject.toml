@@ -77,7 +77,7 @@ lock = "minimal"
 dev = [
   # The tests compare results with GWpy and exercise HDF5 through h5py; neither is a core dependency,
   # and h5py publishes no wheel for Python 3.15 yet (GWpy needs it), where the tests that need them skip.
-  "gwpy>=4.1.0; python_version < '3.15'",
+  "gwpy>=4.2.0; python_version < '3.15'",
   "h5py>=3.16.0; python_version < '3.15'",
   "ruff>=0.17.7",
   "prek>=0.6.1",
