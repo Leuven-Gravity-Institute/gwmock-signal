@@ -79,7 +79,7 @@ dev = [
   # and h5py publishes no wheel for Python 3.15 yet (GWpy needs it), where the tests that need them skip.
   "gwpy>=4.2.0; python_version < '3.15'",
   "h5py>=3.16.0; python_version < '3.15'",
-  "ruff>=0.17.7",
+  "ruff>=0.17.8",
   "prek>=0.6.1",
   "pytest-cov>=7.1.0",
   "pytest-mock>=3.17.0",
@@ -87,7 +87,7 @@ dev = [
   "pytest-github-actions-annotate-failures>=0.4.3",
   "mutmut>=3.10.0",
 ]
-docs = ["zensical>=0.1.6", "mkdocstrings-python>=2.0.11"]
+docs = ["zensical>=0.1.7", "mkdocstrings-python>=2.0.11"]
 build = ["hatch>=1.18.2"]
 release = ["git-cliff>=2.14.2"]
 
