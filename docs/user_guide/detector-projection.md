@@ -461,10 +461,16 @@ midpoint.
   signal at 8192 Hz on a three-detector triangle.
 - With `tapered=True`, each arm read a second time, half a sample later, for the
   residual. On the host that about doubles the finite-arm projection's time (421
-  s against 216 s for 512 s at 8192 Hz on a triangle, two threads); on the
-  device it added 18% at 2048 s (159 s against 134 s) and lowered the peak
-  memory, from 20.8 GB to 17.0 GB, since the residual's response is no longer a
-  constant of the compiled kernel.
+  s against 216 s for 512 s at 8192 Hz on a triangle, two threads).
+
+The device projection reads a tapered signal, which it has oversampled by two,
+with a kernel of 47 taps in place of 127: with nothing above half its Nyquist
+frequency to read, the shorter kernel is as accurate, to 2e-14 of the peak. It
+takes the round trip's filter as a sum of about ten products of a function of
+frequency and a function of the arm's angle. For an ET triangle at 8192 Hz with
+every effect on, one CPU thread projects 256 s of a day-long signal in 36 s,
+against 116 s with the longer kernel and the filter interpolated between fixed
+angles. Another `sinc_taps` or `kaiser_beta` than the default is used as given.
 
 ## Scientific notes
 

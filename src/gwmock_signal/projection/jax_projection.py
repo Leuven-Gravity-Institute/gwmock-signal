@@ -684,7 +684,8 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
             joins the delay inside one resampling, the alignment costs no extra interpolation
             and inherits the kernel's accuracy rather than a downstream cubic's.
         sinc_taps: Taps in the resampling kernel. More taps cost arithmetic and buy
-            accuracy; the default is set by measured convergence.
+            accuracy; the default is set by measured convergence. At the default taps and shape a
+            ``tapered`` signal is read with a shorter kernel, as accurate (:func:`_read_oversampled`).
         kaiser_beta: Kaiser window shape parameter for the resampling kernel.
         tapered: Whether the polarizations are a whole signal that falls smoothly to zero at
             both ends, so they can be oversampled exactly before the kernel reads them; static.

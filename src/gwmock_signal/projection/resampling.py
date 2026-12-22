@@ -25,7 +25,9 @@ The kernel *specification* â€” tap count, window shape and the weight formula â€
 :mod:`gwmock_data.resampling`'s, shared by the gwmock packages and re-exported here,
 because the NumPy path (:mod:`gwmock_signal.projection.network`) and the device path
 (:mod:`gwmock_signal.projection.jax_projection`) must resample identically or the two
-implementations disagree by more than either one's own error. This module adds what
+implementations disagree by more than either one's own error. The one exception is
+:func:`oversampled_read_weights`, a shorter kernel with which the device path reads a
+series it has oversampled, as accurate there. This module adds what
 projection needs on top: the edge padding sized for the largest geocenter delay, and
 the checks that keep a detector and a shift within it.
 
