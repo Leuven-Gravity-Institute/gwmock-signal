@@ -48,6 +48,7 @@ the checks that keep a detector and a shift within it.
 
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -70,6 +71,43 @@ EARTH_RADIUS_M = 6378137.0
 #: padding sized to cover that delay must come from one value -- two copies are a latent
 #: inconsistency even when both happen to be the same exact integer today.
 SPEED_OF_LIGHT_M_S = 299792458.0
+
+
+#: Taps and Kaiser shape of the kernel that reads a series oversampled by :data:`OVERSAMPLING_FACTOR`, on the device.
+#: Such a series holds nothing above half its Nyquist frequency, so the kernel may fall off over the whole upper
+#: half of the band instead of the last fifth, and far fewer taps than the default kernel's 127 are enough: the
+#: error on sinusoids up to that half is 1.8e-14 (``tests/projection/test_oversampled_read.py``). The shape is
+#: beyond what ``validate_kernel`` allows for 47 taps, as that check keeps a kernel accurate to 0.8 of Nyquist.
+OVERSAMPLED_READ_TAPS = 47
+OVERSAMPLED_READ_BETA = 38.0
+
+#: Degree of the expansion in :func:`oversampled_read_weights`, whose next terms are below 1e-15.
+_READ_WEIGHT_DEGREE = 16
+
+
+@functools.lru_cache(maxsize=1)
+def oversampled_read_weights() -> np.ndarray:
+    """Return the weight of each tap of the kernel for oversampled series, as Chebyshev series in the fraction.
+
+    For a position a ``fraction`` in ``[0, 1)`` after a sample, the weight of each tap, normalised so that they
+    add up to one, is a smooth function of the fraction alone. Evaluating its Chebyshev series takes neither the
+    window, the sine, the divisions nor the normalisation that the kernel's formula takes for every tap.
+
+    Returns:
+        Coefficients of shape ``(degree + 1, taps)``, for Chebyshev polynomials in ``2 * fraction - 1``. Tap ``i``
+        reads the sample ``i - (taps - 1) // 2`` after the one the position follows.
+    """
+    count = 2 * _READ_WEIGHT_DEGREE
+    angles = np.pi * (np.arange(count) + 0.5) / count
+    half = (OVERSAMPLED_READ_TAPS - 1) // 2
+    x = 0.5 * (np.cos(angles) + 1.0)[:, None] - np.arange(-half, half + 1)
+    window = np.i0(OVERSAMPLED_READ_BETA * np.sqrt(1.0 - (x / (half + 1.0)) ** 2)) / np.i0(OVERSAMPLED_READ_BETA)
+    weights = np.sinc(x) * window
+    weights /= weights.sum(axis=1, keepdims=True)
+    coefficients = 2.0 / count * np.cos(np.outer(np.arange(_READ_WEIGHT_DEGREE + 1), angles)) @ weights
+    coefficients[0] *= 0.5
+    coefficients.setflags(write=False)
+    return coefficients
 
 
 #: Largest sub-sample alignment shift the padding is sized for. ``SamplingGrid.split_index``
@@ -177,11 +215,14 @@ __all__ = [
     "DEFAULT_SINC_TAPS",
     "EARTH_RADIUS_M",
     "MAXIMUM_ALIGNMENT_SHIFT_SAMPLES",
+    "OVERSAMPLED_READ_BETA",
+    "OVERSAMPLED_READ_TAPS",
     "OVERSAMPLING_FACTOR",
     "SPEED_OF_LIGHT_M_S",
     "edge_padding",
     "kaiser_window_chebyshev",
     "oversample_fourier",
+    "oversampled_read_weights",
     "require_shift_within_padding",
     "require_terrestrial_location",
     "resample_uniform_sinc",

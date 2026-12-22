@@ -158,6 +158,40 @@ def test_alignment_nodes_refuse_what_they_cannot_interpolate():
         finite_arm.alignment_nodes(50.0)
 
 
+@pytest.mark.parametrize("x_max", [0.01, 0.27, 0.41, 0.82, 2.2, 10.0])
+def test_the_residual_terms_add_up_to_the_residual(x_max):
+    """The filters times the weights give the residual less one, at either sign of frequency and alignment."""
+    terms = finite_arm.residual_terms(x_max)
+    x, mu = np.linspace(-x_max, x_max, 333)[:, None], np.linspace(-1.0, 1.0, 777)
+    total = sum((1j if term.odd else 1.0) * term.response(x) * term.weight(mu) for term in terms)
+    error = np.max(np.abs(1.0 + total - kernels.finite_arm_residual(x, mu, xp=np)))
+    assert error < 1.1e-14 * max(1.0, x_max)
+
+
+def test_ten_terms_are_enough_for_the_triangle():
+    """The expansion is short: the cost of the projection is proportional to its length."""
+    assert len(finite_arm.residual_terms(8192 * 10_000.0 / C)) <= 10
+
+
+def test_the_residual_terms_refuse_what_they_cannot_expand():
+    """Arms far longer than any on the ground are refused rather than expanded badly."""
+    with pytest.raises(ValueError, match="cannot be expanded"):
+        finite_arm.residual_terms(50.0)
+
+
+def test_an_arms_pattern_and_alignment_are_those_of_its_tensor():
+    """The products of :func:`kernels.arm_pattern` equal the general pattern of half the arm's outer product."""
+    rng = np.random.default_rng(7)
+    sidereal, ra, dec = rng.uniform(0, 2 * np.pi, 50), rng.uniform(0, 2 * np.pi, 50), rng.uniform(-1.5, 1.5, 50)
+    for psi in (0.0, 0.7):
+        for arm in kernels.arm_directions(_triangle()[0].geometry_fields(), xp=np):
+            f_plus, f_cross, mu = kernels.arm_pattern(arm, sidereal, ra, dec, psi, xp=np)
+            expected = kernels.antenna_pattern(0.5 * np.outer(arm, arm), sidereal, ra, dec, psi, xp=np)
+            np.testing.assert_allclose((f_plus, f_cross), expected, rtol=0, atol=1e-15)
+            delay = kernels.time_delay_from_geocenter(arm, sidereal, ra, dec, xp=np)
+            np.testing.assert_allclose(mu, -C * delay, rtol=0, atol=1e-15)
+
+
 def test_a_sample_at_a_node_takes_that_nodes_value():
     """The barycentric form's division by zero at a node is avoided, not hit."""
     nodes, weights = finite_arm._chebyshev_points(5)

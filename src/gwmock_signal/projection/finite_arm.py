@@ -27,8 +27,10 @@ The response is split in two, see :func:`~gwmock_signal.projection.kernels.finit
   Earth turns, and is applied sample by sample with the same resampling kernel as the vertex delay;
 * the **residual** ``R(f L / c, mu)``, the average over the two legs of the trip about that midpoint,
   where ``mu`` is the cosine between the arm and the direction to the source. It is a filter that
-  depends on ``mu``, which changes as Earth turns. It is applied as filters at a few fixed values of
-  ``mu`` (:func:`alignment_nodes`), whose outputs are interpolated in ``mu`` sample by sample.
+  depends on ``mu``, which changes as Earth turns. It is applied as a few fixed filters whose outputs are
+  combined sample by sample with weights that depend on ``mu``: the terms of :func:`residual_terms` for a
+  whole tapered signal, and otherwise filters at fixed values of ``mu`` (:func:`alignment_nodes`) between
+  which the residual is interpolated.
 
 Both are applied to the arm's strain after the antenna pattern, in detector time. Applying the residual
 there rather than to the polarizations before the delay treats the slowly changing antenna pattern,
@@ -49,6 +51,7 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -63,6 +66,15 @@ ALIGNMENT_INTERPOLATION_TOLERANCE = 1e-14
 
 #: Most alignment nodes :func:`alignment_nodes` will use. 14 suffice for 15 km arms at 16384 Hz.
 _MAX_ALIGNMENT_NODES = 64
+
+#: Chebyshev points in ``x`` and in ``mu`` from which :func:`residual_terms` expands the residual: a few for the
+#: decay of the coefficients, more for each arm light crossing as the residual's phases turn faster, up to a cap.
+_RESIDUAL_FIT_POINTS = 48
+_RESIDUAL_FIT_POINTS_PER_CROSSING = 13
+_MAX_RESIDUAL_FIT_POINTS = 256
+
+#: Largest change to the residual from a trailing coefficient that :func:`residual_terms` drops: rounding noise.
+_RESIDUAL_COEFFICIENT_FLOOR = 3e-16
 
 #: Frequencies, as fractions of the largest, at which :func:`alignment_nodes` checks the interpolation.
 _CHECKED_FRACTIONS = np.linspace(0.125, 1.0, 8)
@@ -127,6 +139,103 @@ def alignment_nodes(max_arm_light_crossings: float) -> np.ndarray:
         f"interpolated in the arm's alignment within {ALIGNMENT_INTERPOLATION_TOLERANCE:g} with "
         f"{_MAX_ALIGNMENT_NODES} nodes. That is far beyond any ground-based arm at a usual sample rate."
     )
+
+
+def _parity_series(coefficients: np.ndarray, t: Any, *, odd: bool) -> Any:
+    """Return the Chebyshev series at ``t`` whose ``coefficients`` are those of the even or the odd degrees.
+
+    By Clenshaw's recurrence in ``u = 2 t^2 - 1``, half as long as in ``t``: ``T_2j(t)`` is ``T_j(u)``, and
+    ``T_(2j+1)(t)`` is ``t`` times a polynomial in ``u`` with the same recurrence, starting from ``1`` and ``2u - 1``.
+    """
+    u = 2.0 * t * t - 1.0
+    later, latest = 0.0, 0.0
+    for coefficient in coefficients[:0:-1]:
+        later, latest = 2.0 * u * later - latest + float(coefficient), later
+    first = float(coefficients[0])
+    return t * ((2.0 * u - 1.0) * later - latest + first) if odd else u * later - latest + first
+
+
+@dataclass(frozen=True)
+class ResidualTerm:
+    """One term of :func:`residual_terms`, the product of a filter and a weight.
+
+    Attributes:
+        odd: Whether the term is odd in both ``x`` and ``mu`` and imaginary, rather than even and real.
+        limit: Largest ``|x|`` the term holds for.
+        crossings: Coefficients of the filter, a series in ``x / limit`` of the term's parity.
+        alignment: Coefficients of the weight, a series in ``mu`` of the term's parity.
+    """
+
+    odd: bool
+    limit: float
+    crossings: np.ndarray
+    alignment: np.ndarray
+
+    def response(self, x: Any) -> Any:
+        """Return the filter at ``x = f L / c``, to be multiplied by ``i`` if the term is odd."""
+        return _parity_series(self.crossings, x / self.limit, odd=self.odd)
+
+    def weight(self, mu: Any) -> Any:
+        """Return the weight at the alignment ``mu``."""
+        return _parity_series(self.alignment, mu, odd=self.odd)
+
+
+@functools.lru_cache(maxsize=64)
+def residual_terms(max_arm_light_crossings: float) -> tuple[ResidualTerm, ...]:
+    """Return the residual less one, ``R(x, mu) - 1``, as a short sum of filters times weights.
+
+    The real part of :func:`~gwmock_signal.projection.kernels.finite_arm_residual` is even in ``x`` and in
+    ``mu`` and its imaginary part odd in both. The residual is expanded in Chebyshev polynomials of ``x`` and
+    ``mu``, and the singular value decomposition of each part's coefficients gives the fewest products of a
+    function of ``x`` and a function of ``mu`` that reproduce it. They are kept until the sum is within
+    :data:`ALIGNMENT_INTERPOLATION_TOLERANCE` of the residual wherever it is checked, for ``|x|`` up to
+    ``max_arm_light_crossings`` (that many times the tolerance where it is above one, as the rounding of the
+    residual's phases grows with it): 10 terms for 10 km arms and 12 for 15 km, for ``x`` up to that at 8192 Hz.
+    Each filter is a real polynomial of low degree, where the residual at one of :func:`alignment_nodes` takes
+    two complex exponentials and two sines.
+
+    Raises:
+        ValueError: If the expansion does not reach the tolerance, which would take arms of hundreds of
+            kilometres at the usual sample rates.
+    """
+    limit = float(max_arm_light_crossings)
+    tolerance = ALIGNMENT_INTERPOLATION_TOLERANCE * max(1.0, limit)
+    wanted_points = _RESIDUAL_FIT_POINTS + math.ceil(_RESIDUAL_FIT_POINTS_PER_CROSSING * limit)
+    count = min(wanted_points, _MAX_RESIDUAL_FIT_POINTS)
+    # cos(pi j (2k + 1) / 2n), the angle reduced to one turn in integers: its rounding would limit the fit.
+    turns = np.outer(np.arange(count), 2 * np.arange(count) + 1) % (4 * count)
+    polynomials = np.cos(np.pi * turns / (2 * count))
+    points = polynomials[1]
+    to_coefficients = 2.0 / count * polynomials
+    to_coefficients[0] *= 0.5
+    fitted = finite_arm_residual(limit * points[:, None], points[None, :], xp=np) - 1.0
+    checked = limit * np.linspace(0.0, 1.0, 101)[:, None]
+    exact = finite_arm_residual(checked, _CHECKED_ALIGNMENTS[None, :], xp=np) - 1.0
+    terms: list[ResidualTerm] = []
+    for odd, values, wanted in ((False, fitted.real, exact.real), (True, fitted.imag, exact.imag)):
+        coefficients = (to_coefficients @ values @ to_coefficients.T)[int(odd) :: 2, int(odd) :: 2]
+        left, singular, right = np.linalg.svd(coefficients)
+        total = np.zeros_like(wanted)
+        for rank, value in enumerate(singular):
+            term = ResidualTerm(odd, limit, _trimmed(value * left[:, rank], 1.0), _trimmed(right[rank], value))
+            terms.append(term)
+            total += term.response(checked) * term.weight(_CHECKED_ALIGNMENTS)
+            if np.max(np.abs(total - wanted)) < tolerance:
+                break
+        else:
+            raise ValueError(
+                f"The finite-arm residual at {limit:.3g} arm light crossings per period cannot be expanded within "
+                f"{tolerance:g}. That is far beyond any ground-based arm at a usual sample rate."
+            )
+    return tuple(terms)
+
+
+def _trimmed(coefficients: np.ndarray, scale: float) -> np.ndarray:
+    """Return ``coefficients`` without the trailing ones that, times ``scale``, are rounding noise, read-only."""
+    kept = np.flatnonzero(np.abs(coefficients) * scale > _RESIDUAL_COEFFICIENT_FLOOR)
+    coefficients = coefficients[: kept[-1] + 1 if kept.size else 1].copy()
+    coefficients.setflags(write=False)
+    return coefficients
 
 
 def _fast_length(minimum: int) -> int:
@@ -269,23 +378,21 @@ def _apply_residual_midway(  # noqa: PLR0913 -- the two series and their geometr
 
     which is ``H E`` when the half samples hold nothing past Nyquist (``p O = E``), and otherwise gives
     what lies past it the response of its own frequency. The transforms are those of the samples alone;
-    the alignment nodes interpolate the residual over twice the band, which ``f - fs`` reaches.
+    the terms of :func:`residual_terms` hold over twice the band, which ``f - fs`` reaches.
     """
     count = arm_strain.shape[0]
     crossing = arm_length_m / SPEED_OF_LIGHT_M_S
-    nodes = alignment_nodes(crossing * sample_rate)
-    interpolation = _interpolation_weights(alignment, nodes, _chebyshev_points(len(nodes))[1], xp=xp)
     length = _fast_length(2 * count)
     samples = xp.fft.rfft(arm_strain, n=length)
     halves = xp.fft.rfft(midway, n=length)
     frequency = xp.arange(length // 2 + 1, dtype=xp.float64) * (sample_rate / length)
     halves = halves * xp.exp(-1j * math.pi * frequency / sample_rate)
     strain = arm_strain
-    for node, weight in zip(nodes, interpolation, strict=True):
-        here = finite_arm_residual(frequency * crossing, float(node), xp=xp) - 1.0
-        aliased = finite_arm_residual((frequency - sample_rate) * crossing, float(node), xp=xp) - 1.0
-        spectrum = 0.5 * ((here + aliased) * samples + (here - aliased) * halves)
-        strain = strain + weight * xp.fft.irfft(spectrum, n=length)[:count]
+    for term in residual_terms(crossing * sample_rate):
+        here = term.response(frequency * crossing)
+        aliased = term.response((frequency - sample_rate) * crossing)
+        spectrum = (0.5j if term.odd else 0.5) * ((here + aliased) * samples + (here - aliased) * halves)
+        strain = strain + term.weight(alignment) * xp.fft.irfft(spectrum, n=length)[:count]
     return strain
 
 

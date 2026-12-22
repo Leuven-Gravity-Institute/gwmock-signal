@@ -45,10 +45,12 @@ from gwmock_signal.projection import finite_arm, kernels, solar_system
 from gwmock_signal.projection.resampling import (
     DEFAULT_KAISER_BETA,
     DEFAULT_SINC_TAPS,
+    OVERSAMPLED_READ_TAPS,
     OVERSAMPLING_FACTOR,
     SPEED_OF_LIGHT_M_S,
     edge_padding,
     kaiser_window_chebyshev,
+    oversampled_read_weights,
     validate_kernel,
 )
 from gwmock_signal.projection.sidereal import GMST_KINKS
@@ -165,6 +167,20 @@ def antenna_pattern(
         polarization_angle,
         xp=jnp,
     )
+
+
+def _arm_pattern(
+    arm: ArrayLike,
+    gmst: ArrayLike,
+    *,
+    right_ascension: ArrayLike,
+    declination: ArrayLike,
+    polarization_angle: ArrayLike,
+) -> tuple[Array, Array, Array]:
+    """Return one arm's ``(F+, Fx)`` and its alignment with the source (:func:`.kernels.arm_pattern`)."""
+    import jax.numpy as jnp  # noqa: PLC0415 — optional [jax] dep, kept out of module import
+
+    return kernels.arm_pattern(arm, gmst, right_ascension, declination, polarization_angle, xp=jnp)
 
 
 def time_delay_from_geocenter(
@@ -351,13 +367,7 @@ def _interpolate_uniform_sinc(  # noqa: PLR0913
         index = jnp.asarray(index)
         if not jnp.issubdtype(index.dtype, jnp.integer):
             raise TypeError(f"index must be an integer array when fraction is given, not {index.dtype}")
-        offset_samples = jnp.broadcast_to(jnp.asarray(fraction, dtype=jnp.float64), index.shape)
-        carried = jnp.floor(jnp.where(jnp.isfinite(offset_samples), offset_samples, 0.0))
-        # As on the host: a whole sample or carried fraction this far out, or a non-finite fraction, puts
-        # the position outside any series. Excluded before the sum, which then cannot overflow int32.
-        far = ~jnp.isfinite(offset_samples) | (index > _FAR) | (index < -_FAR) | (jnp.abs(carried) > _FAR)
-        base_int = jnp.where(far, -1, index.astype(jnp.int32) + jnp.where(far, 0.0, carried).astype(jnp.int32))
-        frac = jnp.where(far, 0.0, offset_samples - carried)
+        base_int, frac = _split_position(index, fraction)
     half = (taps - 1) // 2
     denominator = half + 1.0
     normalisation = i0(jnp.asarray(beta, dtype=jnp.float64))
@@ -419,9 +429,81 @@ def _interpolate_uniform_sinc(  # noqa: PLR0913
 
     # Normalised to unit DC gain, matching the NumPy implementation.
     interpolated = jnp.where(weight_sum != 0.0, total / weight_sum, 0.0)
-    # Inside [0, n - 1] when the whole part is, the last sample reached only exactly; as the NumPy path.
-    in_range = (base_int >= 0) & ((base_int < n_samples - 1) | ((base_int == n_samples - 1) & (frac == 0.0)))
-    return jnp.where(in_range, interpolated, 0.0)
+    return jnp.where(_inside(base_int, frac, n_samples), interpolated, 0.0)
+
+
+def _split_position(index: Array, fraction: ArrayLike) -> tuple[Array, Array]:
+    """Return the sample each position ``index + fraction`` follows and how far it is after it, in ``[0, 1)``.
+
+    A whole sample or carried fraction beyond :data:`_FAR`, or a non-finite fraction, puts the position outside
+    any series, as on the host. It is excluded before the sum, which then cannot overflow int32, and gets sample -1.
+    """
+    import jax.numpy as jnp  # noqa: PLC0415 — optional [jax] dep, kept out of module import
+
+    offset_samples = jnp.broadcast_to(jnp.asarray(fraction, dtype=jnp.float64), index.shape)
+    carried = jnp.floor(jnp.where(jnp.isfinite(offset_samples), offset_samples, 0.0))
+    far = ~jnp.isfinite(offset_samples) | (index > _FAR) | (index < -_FAR) | (jnp.abs(carried) > _FAR)
+    base = jnp.where(far, -1, index.astype(jnp.int32) + jnp.where(far, 0.0, carried).astype(jnp.int32))
+    return base, jnp.where(far, 0.0, offset_samples - carried)
+
+
+def _inside(base: Array, frac: Array, n_samples: int) -> Array:
+    """Return where a position lies in ``[0, n_samples - 1]``, the last sample reached only exactly; as on the host."""
+    return (base >= 0) & ((base < n_samples - 1) | ((base == n_samples - 1) & (frac == 0.0)))
+
+
+def _read_oversampled(series: ArrayLike, index: Array, n_samples: int, *, fraction: ArrayLike) -> Array:
+    """Read several series oversampled by :data:`OVERSAMPLING_FACTOR` at the same positions.
+
+    The kernel of :func:`~gwmock_signal.projection.resampling.oversampled_read_weights`: 47 taps, their weights
+    evaluated once for all the series. It is for a series that holds nothing above half its Nyquist frequency;
+    :func:`_interpolate_uniform_sinc` reads any other. Positions and the ends are treated as there.
+
+    Args:
+        series: Oversampled series, shape ``(n_series, n_samples)``.
+        index: Whole sample positions, an integer array.
+        n_samples: Length of each series.
+        fraction: Offset added to each position of ``index``, in samples; broadcastable to it.
+
+    Returns:
+        Interpolated values, shape ``(n_series, *index.shape)``.
+    """
+    import jax  # noqa: PLC0415 — optional [jax] dep, kept out of module import
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    series = jnp.asarray(series, dtype=jnp.float64)
+    base, frac = _split_position(index, fraction)
+    coefficients = jnp.asarray(oversampled_read_weights())
+    half = (OVERSAMPLED_READ_TAPS - 1) // 2
+    t = 2.0 * frac - 1.0
+
+    def _accumulate(tap: Array, total: Array) -> Array:
+        b_kp1 = jnp.zeros_like(t)
+        b_kp2 = jnp.zeros_like(t)
+        for degree in range(coefficients.shape[0] - 1, 0, -1):
+            b_kp1, b_kp2 = 2.0 * t * b_kp1 - b_kp2 + coefficients[degree, tap], b_kp1
+        weight = t * b_kp1 - b_kp2 + coefficients[0, tap]
+        return total + weight * series[:, jnp.clip(base + tap - half, 0, n_samples - 1)]
+
+    total = jax.lax.fori_loop(0, OVERSAMPLED_READ_TAPS, _accumulate, jnp.zeros((series.shape[0], *t.shape)))
+    return jnp.where(_inside(base, frac, n_samples), total, 0.0)
+
+
+def _read_polarizations(  # noqa: PLR0913 -- the series, the positions and the kernel settings
+    series: Array, index: Array, n_samples: int, *, fraction: ArrayLike, oversampled: bool, taps: int, beta: float
+) -> Array:
+    """Read plus and cross, stacked, at the same positions, shape ``(2, *index.shape)``.
+
+    An oversampled series is read with the shorter kernel that is as accurate there, unless the caller chose
+    another than the default kernel.
+    """
+    import jax.numpy as jnp  # noqa: PLC0415 — optional [jax] dep, kept out of module import
+
+    if oversampled and (taps, beta) == (DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA):
+        return _read_oversampled(series, index, n_samples, fraction=fraction)
+    return jnp.stack(
+        [_interpolate_uniform_sinc(row, index, n_samples, fraction=fraction, taps=taps, beta=beta) for row in series]
+    )
 
 
 def _sidereal_angle(
@@ -464,9 +546,9 @@ class _Midway:
 
     def reading(  # noqa: PLR0913 -- one arm's geometry, the series read and the kernel settings
         self,
-        tensor: ArrayLike,
+        arm: ArrayLike,
         point: ArrayLike,
-        series: tuple[ArrayLike, ArrayLike],
+        series: Array,
         read_length: int,
         *,
         polarization_angle: ArrayLike,
@@ -478,14 +560,13 @@ class _Midway:
         beta: float,
     ) -> Array:
         """Return the arm's midpoint strain at the half samples, read as the samples are."""
-        f_plus, f_cross = antenna_pattern(tensor, self.gmst, polarization_angle=polarization_angle, **self.sky)
+        f_plus, f_cross, _ = _arm_pattern(arm, self.gmst, polarization_angle=polarization_angle, **self.sky)
         site = time_delay_from_geocenter(point, self.gmst, **self.sky)
         shift = -site * sampling_frequency - shift_samples
         if solar is not None:
             shift = shift + solar.delay(self.offsets - site) * sampling_frequency - solar.offset_samples
-        plus, cross = (
-            _interpolate_uniform_sinc(values, self.index, read_length, fraction=factor * shift, taps=taps, beta=beta)
-            for values in series
+        plus, cross = _read_polarizations(
+            series, self.index, read_length, fraction=factor * shift, oversampled=factor > 1, taps=taps, beta=beta
         )
         return f_plus * plus + f_cross * cross
 
@@ -664,6 +745,7 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
     if tapered:
         padded_plus = _oversample_fourier(padded_plus, padded_length)
         padded_cross = _oversample_fourier(padded_cross, padded_length)
+    polarizations = jnp.stack([padded_plus, padded_cross])
     read_length = factor * (padded_length - 1) + 1
     index = factor * (pad + jnp.arange(n_samples, dtype=jnp.int32))
     sky = {"right_ascension": right_ascension_of_date, "declination": declination_of_date}
@@ -671,13 +753,12 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
     # The response terms, as on the host: the detector at its vertex, or each arm at its midpoint.
     location = jnp.asarray(location, dtype=jnp.float64)
     if arms is None:
-        terms = [(1.0, jnp.asarray(response, dtype=jnp.float64), location, None, None)]
+        terms = [(1.0, location, None, None)]
     else:
         arms = jnp.asarray(arms, dtype=jnp.float64)
         terms = [
             (
                 sign,
-                0.5 * jnp.outer(arms[k], arms[k]),
                 location + 0.5 * arm_lengths[k] * arms[k],
                 arms[k],
                 arm_lengths[k],
@@ -701,10 +782,13 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
         )
 
     strain = jnp.zeros(n_samples)
-    for sign, tensor, point, arm, length in terms:
+    for sign, point, arm, length in terms:
         # Antenna pattern at the detector-time sample, i.e. the time coordinate the output series is
         # labelled with. Evaluating it at t + tau would mix the detector and geocenter time coordinates.
-        f_plus, f_cross = antenna_pattern(tensor, gmst, polarization_angle=polarization_angle, **sky)
+        if arm is None:
+            f_plus, f_cross = antenna_pattern(response, gmst, polarization_angle=polarization_angle, **sky)
+        else:
+            f_plus, f_cross, alignment = _arm_pattern(arm, gmst, polarization_angle=polarization_angle, **sky)
         site = time_delay_from_geocenter(point, gmst, **sky)
         # Sample position of the signal time on the padded input grid: t - tau(t), plus the solar-system
         # delay at the geocentre then, plus any lattice alignment the caller asked for -- one shift, one
@@ -713,23 +797,24 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
         shift = -site * sampling_frequency - extra_shift_samples
         if solar is not None:
             shift = shift + solar.delay(sample_offsets - site) * sampling_frequency - solar.offset_samples
-        plus_shifted = _interpolate_uniform_sinc(
-            padded_plus, index, read_length, fraction=factor * shift, taps=sinc_taps, beta=kaiser_beta
-        )
-        cross_shifted = _interpolate_uniform_sinc(
-            padded_cross, index, read_length, fraction=factor * shift, taps=sinc_taps, beta=kaiser_beta
+        plus_shifted, cross_shifted = _read_polarizations(
+            polarizations,
+            index,
+            read_length,
+            fraction=factor * shift,
+            oversampled=tapered,
+            taps=sinc_taps,
+            beta=kaiser_beta,
         )
         part = f_plus * plus_shifted + f_cross * cross_shifted
         if arm is not None:
-            # mu = cos(arm, source): the delay of a point one metre along the arm, in units of 1 / c.
-            alignment = -SPEED_OF_LIGHT_M_S * time_delay_from_geocenter(arm, gmst, **sky)
             between = (
                 None
                 if midway is None
                 else midway.reading(
-                    tensor,
+                    arm,
                     point,
-                    (padded_plus, padded_cross),
+                    polarizations,
                     read_length,
                     polarization_angle=polarization_angle,
                     sampling_frequency=sampling_frequency,
