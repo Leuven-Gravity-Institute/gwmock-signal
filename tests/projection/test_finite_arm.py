@@ -161,16 +161,20 @@ def test_alignment_nodes_refuse_what_they_cannot_interpolate():
 @pytest.mark.parametrize("x_max", [0.01, 0.27, 0.41, 0.82, 2.2, 10.0])
 def test_the_residual_terms_add_up_to_the_residual(x_max):
     """The filters times the weights give the residual less one, at either sign of frequency and alignment."""
-    terms = finite_arm.residual_terms(x_max)
+    parts = finite_arm.residual_terms(x_max)
     x, mu = np.linspace(-x_max, x_max, 333)[:, None], np.linspace(-1.0, 1.0, 777)
-    total = sum((1j if term.odd else 1.0) * term.response(x) * term.weight(mu) for term in terms)
+    total = sum(
+        (1j if terms.odd else 1.0) * terms.response(k, x) * terms.weight(k, mu)
+        for terms in parts
+        for k in range(len(terms))
+    )
     error = np.max(np.abs(1.0 + total - kernels.finite_arm_residual(x, mu, xp=np)))
     assert error < 1.1e-14 * max(1.0, x_max)
 
 
 def test_ten_terms_are_enough_for_the_triangle():
     """The expansion is short: the cost of the projection is proportional to its length."""
-    assert len(finite_arm.residual_terms(8192 * 10_000.0 / C)) <= 10
+    assert sum(map(len, finite_arm.residual_terms(8192 * 10_000.0 / C))) <= 10
 
 
 def test_the_residual_terms_refuse_what_they_cannot_expand():
@@ -524,6 +528,30 @@ def test_the_device_backend_agrees_with_the_host_with_every_effect(tapered):
     for detector in detectors:
         peak = np.max(np.abs(host[detector.name].data))
         assert np.max(np.abs(host[detector.name].data - device[detector.name].data)) / peak < 1e-9
+
+
+@pytest.mark.parametrize("finite_arm_length", [True, False])
+@pytest.mark.parametrize("tapered", [True, False])
+def test_the_device_projection_does_not_depend_on_its_block_length(tapered, finite_arm_length, monkeypatch):
+    """Projected in blocks, the last one part-filled, or all at once, every sample is the same to rounding."""
+    jax = pytest.importorskip("jax")
+    jax.config.update("jax_enable_x64", True)
+    from gwmock_signal.projection import jax_projection, network
+
+    effects = ProjectionEffects(finite_arm_length=finite_arm_length)
+    projected = []
+    try:
+        for block in (1000, 2**30):
+            monkeypatch.setattr(jax_projection, "_CPU_BLOCK_SAMPLES", block)
+            network._compiled_rotating_projection.cache_clear()
+            strain = project_polarizations_to_network(
+                _polarizations(300.0), _triangle()[:1], **SKY, tapered=tapered, effects=effects, backend="jax"
+            )
+            projected.append(next(iter(strain.values())).data)
+    finally:
+        network._compiled_rotating_projection.cache_clear()
+    assert projected[0].size % 1000
+    assert np.max(np.abs(projected[0] - projected[1])) < 1e-13 * np.max(np.abs(projected[1]))
 
 
 @pytest.mark.parametrize("detector", ["A1", CustomDetector("X1", 0.7, 0.16, 100.0, 1.23, 2.80)])

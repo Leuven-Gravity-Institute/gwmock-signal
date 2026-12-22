@@ -287,8 +287,8 @@ class TransientSimulator(GWSimulator):
     ) -> dict[str, TimeSeries]:
         """Project the part of a signal over *span* in blocks of at most :data:`MAX_PROJECTION_BLOCK_SAMPLES` samples.
 
-        The rotating projection holds per-sample intermediates for its whole input, about 1.7 kB a sample for
-        three detectors with every effect on, so a signal hours long cannot be projected in one call. Each
+        The rotating projection holds per-sample intermediates for its whole input, up to about 1.3 kB a sample
+        with every effect on, so a signal hours long cannot be projected in one call. Each
         block is projected from its own piece of the polarizations: the block, the projection's margins
         (:meth:`window_padding`) and a raised-cosine taper to zero beyond them, so the piece is projected as a
         whole tapered signal is and the taper never reaches the samples the block keeps. A block is no longer
@@ -686,8 +686,8 @@ def _slice(series: TimeSeries, start: float, n: int) -> TimeSeries:
 
 
 #: The most samples one call of the rotating projection is given: a signal longer than this is projected in
-#: blocks (:meth:`TransientSimulator.simulate`). The device projection holds about 1.7 kB a sample for three
-#: detectors with every effect on, so a block costs about 4 GB; at 8192 Hz it is 256 s.
+#: blocks (:meth:`TransientSimulator.simulate`). With every effect on, the device projection holds about
+#: 0.3 kB a sample on a CPU and 1.3 kB on an accelerator, so a block costs up to about 3 GB; at 8192 Hz it is 256 s.
 MAX_PROJECTION_BLOCK_SAMPLES = 2**21
 
 

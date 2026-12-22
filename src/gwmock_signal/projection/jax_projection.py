@@ -56,8 +56,13 @@ from gwmock_signal.projection.resampling import (
 from gwmock_signal.projection.sidereal import GMST_KINKS
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from jax import Array
     from jax.typing import ArrayLike
+
+#: Samples a CPU projects at a time (:func:`_by_sample`).
+_CPU_BLOCK_SAMPLES = 2**14
 
 # Julian Date of the GPS epoch (1980-01-06 00:00:00 UTC).
 _JD_GPS_EPOCH = 2444244.5
@@ -512,8 +517,8 @@ def _sidereal_angle(
     """Return GMST at ``offsets`` seconds after the first sample.
 
     The host's line, bending at each UTC midnight when ``gmst_kinks`` is given
-    (:func:`~gwmock_signal.projection.sidereal.gmst_piecewise`): the angle
-    :func:`project_polarizations_td_rotating` forms at its samples, here at the half samples.
+    (:func:`~gwmock_signal.projection.sidereal.gmst_piecewise`): the angle the
+    host evaluates at its samples.
     """
     import jax.numpy as jnp  # noqa: PLC0415 — optional [jax] dep, kept out of module import
 
@@ -525,50 +530,21 @@ def _sidereal_angle(
     return angle
 
 
-@dataclass(frozen=True)
-class _Midway:
-    """Half a sample after each sample of the device projection.
+def _by_sample(function: Callable[[Array], tuple[Array, ...]], count: int) -> tuple[Array, ...]:
+    """Return ``function(jnp.arange(count))``, for a function that works on each sample number by itself.
 
-    For the finite arms' residual of a tapered signal (``midway`` of
-    :func:`~gwmock_signal.projection.finite_arm.apply_residual`).
-
-    Attributes:
-        offsets: Each half sample's time after the first sample, in seconds.
-        gmst: The sidereal angle there.
-        sky: The source's right ascension and declination of date there.
-        index: Where each half sample lies on the oversampled polarizations: an odd index.
+    On a CPU it is evaluated on :data:`_CPU_BLOCK_SAMPLES` numbers at a time: the many arrays it holds then stay in
+    the processor's cache, where at the length of a signal each pass over them is limited by the memory. Numbers
+    past ``count`` fill the last block and are cut away. Elsewhere it is evaluated on all of them at once.
     """
+    import jax  # noqa: PLC0415 — optional [jax] dep, kept out of module import
+    import jax.numpy as jnp  # noqa: PLC0415
 
-    offsets: ArrayLike
-    gmst: ArrayLike
-    sky: dict
-    index: ArrayLike
-
-    def reading(  # noqa: PLR0913 -- one arm's geometry, the series read and the kernel settings
-        self,
-        arm: ArrayLike,
-        point: ArrayLike,
-        series: Array,
-        read_length: int,
-        *,
-        polarization_angle: ArrayLike,
-        sampling_frequency: float,
-        shift_samples: ArrayLike,
-        factor: int,
-        solar: SolarArguments | None,
-        taps: int,
-        beta: float,
-    ) -> Array:
-        """Return the arm's midpoint strain at the half samples, read as the samples are."""
-        f_plus, f_cross, _ = _arm_pattern(arm, self.gmst, polarization_angle=polarization_angle, **self.sky)
-        site = time_delay_from_geocenter(point, self.gmst, **self.sky)
-        shift = -site * sampling_frequency - shift_samples
-        if solar is not None:
-            shift = shift + solar.delay(self.offsets - site) * sampling_frequency - solar.offset_samples
-        plus, cross = _read_polarizations(
-            series, self.index, read_length, fraction=factor * shift, oversampled=factor > 1, taps=taps, beta=beta
-        )
-        return f_plus * plus + f_cross * cross
+    if jax.default_backend() != "cpu" or count <= _CPU_BLOCK_SAMPLES:
+        return function(jnp.arange(count, dtype=jnp.int32))
+    blocks = -(-count // _CPU_BLOCK_SAMPLES)
+    numbers = jnp.arange(blocks * _CPU_BLOCK_SAMPLES, dtype=jnp.int32).reshape(blocks, _CPU_BLOCK_SAMPLES)
+    return tuple(values.reshape(-1)[:count] for values in jax.lax.map(function, numbers))
 
 
 def project_polarizations_td_rotating(  # noqa: PLR0913
@@ -713,26 +689,6 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
     import jax.numpy as jnp  # noqa: PLC0415 — optional [jax] dep, kept out of module import
 
     dt = 1.0 / sampling_frequency
-    sample_offsets = jnp.arange(n_samples, dtype=jnp.float64) * dt
-
-    # GMST from the host's anchor and rate, bending at each UTC midnight (`sidereal.gmst_piecewise`).
-    # Formed here from the sample index and a few scalars, not read from a per-sample input, and the
-    # bends only when the caller passes them: on some platforms the compiled projection of a sample
-    # depends on the compiled length, and the line alone is the form checked not to (see `sidereal`).
-    # Deliberately left unwrapped: only its sine and cosine are used, and wrapping would put a
-    # discontinuity mid-segment.
-    gmst = gmst_start + gmst_rate * sample_offsets
-    if gmst_kinks is not None:
-        kinks, changes = gmst_kinks
-        for k in range(GMST_KINKS):
-            gmst = gmst + changes[k] * jnp.maximum(sample_offsets - kinks[k], 0.0)
-
-    # The sky position moves too, because precession is a rotation into the frame *of date* and the
-    # date advances across the segment. Linear in absolute time, so two abutting segments agree
-    # exactly where they meet; frozen per segment they do not, and the step is what a continuous-wave
-    # coherence test sees.
-    right_ascension_of_date = right_ascension + right_ascension_rate * sample_offsets
-    declination_of_date = declination + declination_rate * sample_offsets
 
     # Gather from a zero-padded copy so kernel taps reaching past either end read zero rather
     # than clamping to the first or last sample and repeating it. Sized for the largest
@@ -748,96 +704,84 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
         padded_cross = _oversample_fourier(padded_cross, padded_length)
     polarizations = jnp.stack([padded_plus, padded_cross])
     read_length = factor * (padded_length - 1) + 1
-    index = factor * (pad + jnp.arange(n_samples, dtype=jnp.int32))
-    sky = {"right_ascension": right_ascension_of_date, "declination": declination_of_date}
-
-    # The response terms, as on the host: the detector at its vertex, or each arm at its midpoint.
     location = jnp.asarray(location, dtype=jnp.float64)
-    if arms is None:
-        terms = [(1.0, location, None, None)]
-    else:
-        arms = jnp.asarray(arms, dtype=jnp.float64)
-        terms = [
-            (
-                sign,
-                location + 0.5 * arm_lengths[k] * arms[k],
-                arms[k],
-                arm_lengths[k],
-            )
-            for k, sign in enumerate((1.0, -1.0))
-        ]
 
-    # Half a sample after each sample, for the finite arms' residual of a tapered signal
-    # (`finite_arm.apply_residual`'s `midway`), read on the oversampled series an odd index.
-    midway = None
-    if arms is not None and tapered:
-        midway_offsets = sample_offsets + 0.5 * dt
-        midway = _Midway(
-            offsets=midway_offsets,
-            gmst=_sidereal_angle(midway_offsets, gmst_start, gmst_rate, gmst_kinks),
-            sky={
-                "right_ascension": right_ascension + right_ascension_rate * midway_offsets,
-                "declination": declination + declination_rate * midway_offsets,
-            },
-            index=index + factor // 2,
-        )
+    def strain_at(numbers: Array, point: Array, arm: Array | None, half: int) -> tuple[Array, ...]:
+        """Return the strain at ``point``, half a sample after each of the sample ``numbers`` if ``half`` is 1.
 
-    strain = jnp.zeros(n_samples)
-    for sign, point, arm, length in terms:
+        The detector's, read at its vertex, or with ``arm`` that arm's, followed by its alignment with the source.
+        """
+        offsets = numbers * dt + half * (0.5 * dt)
+        # GMST from the host's anchor and rate, bending at each UTC midnight (`sidereal.gmst_piecewise`).
+        # Formed here from the sample number and a few scalars, not read from a per-sample input, and the
+        # bends only when the caller passes them: on some platforms the compiled projection of a sample
+        # depends on the compiled length, and the line alone is the form checked not to (see `sidereal`).
+        # Deliberately left unwrapped: only its sine and cosine are used, and wrapping would put a
+        # discontinuity mid-segment.
+        gmst = _sidereal_angle(offsets, gmst_start, gmst_rate, gmst_kinks)
+        # The sky position moves too, because precession is a rotation into the frame *of date* and the
+        # date advances across the segment. Linear in absolute time, so two abutting segments agree
+        # exactly where they meet; frozen per segment they do not, and the step is what a continuous-wave
+        # coherence test sees.
+        sky = {
+            "right_ascension": right_ascension + right_ascension_rate * offsets,
+            "declination": declination + declination_rate * offsets,
+        }
         # Antenna pattern at the detector-time sample, i.e. the time coordinate the output series is
         # labelled with. Evaluating it at t + tau would mix the detector and geocenter time coordinates.
         if arm is None:
             f_plus, f_cross = antenna_pattern(response, gmst, polarization_angle=polarization_angle, **sky)
+            alignment = ()
         else:
-            f_plus, f_cross, alignment = _arm_pattern(arm, gmst, polarization_angle=polarization_angle, **sky)
+            f_plus, f_cross, mu = _arm_pattern(arm, gmst, polarization_angle=polarization_angle, **sky)
+            alignment = (mu,)
         site = time_delay_from_geocenter(point, gmst, **sky)
         # Sample position of the signal time on the padded input grid: t - tau(t), plus the solar-system
         # delay at the geocentre then, plus any lattice alignment the caller asked for -- one shift, one
         # resampling. The whole sample and the shift are passed apart, as on the host path, so the shift
-        # keeps its own precision at any index; on an oversampled series both scale by the factor, exactly.
+        # keeps its own precision at any index; on an oversampled series both scale by the factor, exactly,
+        # and a half sample is a whole one of the series.
         shift = -site * sampling_frequency - extra_shift_samples
         if solar is not None:
-            shift = shift + solar.delay(sample_offsets - site) * sampling_frequency - solar.offset_samples
+            shift = shift + solar.delay(offsets - site) * sampling_frequency - solar.offset_samples
         plus_shifted, cross_shifted = _read_polarizations(
             polarizations,
-            index,
+            factor * (pad + numbers) + half * (factor // 2),
             read_length,
             fraction=factor * shift,
             oversampled=tapered,
             taps=sinc_taps,
             beta=kaiser_beta,
         )
-        part = f_plus * plus_shifted + f_cross * cross_shifted
-        if arm is not None:
-            between = (
-                None
-                if midway is None
-                else midway.reading(
-                    arm,
-                    point,
-                    polarizations,
-                    read_length,
-                    polarization_angle=polarization_angle,
-                    sampling_frequency=sampling_frequency,
-                    shift_samples=extra_shift_samples,
-                    factor=factor,
-                    solar=solar,
-                    taps=sinc_taps,
-                    beta=kaiser_beta,
-                )
-            )
-            part = finite_arm.apply_residual(
-                part,
-                alignment,
-                arm_length_m=length,
-                sample_rate=sampling_frequency,
-                tapered=tapered,
-                taps=sinc_taps,
-                beta=kaiser_beta,
-                xp=jnp,
-                midway=between,
-            )
-        strain = strain + sign * part
+        return f_plus * plus_shifted + f_cross * cross_shifted, *alignment
+
+    if arms is None:
+        return _by_sample(lambda numbers: strain_at(numbers, location, None, 0), n_samples)[0]
+
+    # The response terms, as on the host: each arm at its midpoint.
+    arms = jnp.asarray(arms, dtype=jnp.float64)
+    strain = jnp.zeros(n_samples)
+    for sign, arm, length in zip((1.0, -1.0), arms, arm_lengths, strict=True):
+        point = location + 0.5 * length * arm
+
+        def both(numbers: Array, point: Array = point, arm: Array = arm) -> tuple[Array, ...]:
+            # Half a sample after each sample too, for the residual of a tapered signal
+            # (`finite_arm.apply_residual`'s `midway`), read on the oversampled series an odd index.
+            later = strain_at(numbers, point, arm, 1)[:1] if tapered else ()
+            return *strain_at(numbers, point, arm, 0), *later
+
+        part, alignment, *midway = _by_sample(both, n_samples)
+        strain = strain + sign * finite_arm.apply_residual(
+            part,
+            alignment,
+            arm_length_m=length,
+            sample_rate=sampling_frequency,
+            tapered=tapered,
+            taps=sinc_taps,
+            beta=kaiser_beta,
+            xp=jnp,
+            midway=midway[0] if tapered else None,
+        )
     return strain
 
 

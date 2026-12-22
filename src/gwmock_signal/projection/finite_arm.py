@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -141,7 +141,7 @@ def alignment_nodes(max_arm_light_crossings: float) -> np.ndarray:
     )
 
 
-def _parity_series(coefficients: np.ndarray, t: Any, *, odd: bool) -> Any:
+def _parity_series(coefficients: Any, t: Any, *, odd: bool) -> Any:
     """Return the Chebyshev series at ``t`` whose ``coefficients`` are those of the even or the odd degrees.
 
     By Clenshaw's recurrence in ``u = 2 t^2 - 1``, half as long as in ``t``: ``T_2j(t)`` is ``T_j(u)``, and
@@ -149,21 +149,20 @@ def _parity_series(coefficients: np.ndarray, t: Any, *, odd: bool) -> Any:
     """
     u = 2.0 * t * t - 1.0
     later, latest = 0.0, 0.0
-    for coefficient in coefficients[:0:-1]:
-        later, latest = 2.0 * u * later - latest + float(coefficient), later
-    first = float(coefficients[0])
-    return t * ((2.0 * u - 1.0) * later - latest + first) if odd else u * later - latest + first
+    for degree in range(coefficients.shape[0] - 1, 0, -1):
+        later, latest = 2.0 * u * later - latest + coefficients[degree], later
+    return t * ((2.0 * u - 1.0) * later - latest + coefficients[0]) if odd else u * later - latest + coefficients[0]
 
 
 @dataclass(frozen=True)
-class ResidualTerm:
-    """One term of :func:`residual_terms`, the product of a filter and a weight.
+class ResidualTerms:
+    """The terms of :func:`residual_terms` of one parity, each the product of a filter and a weight.
 
     Attributes:
-        odd: Whether the term is odd in both ``x`` and ``mu`` and imaginary, rather than even and real.
-        limit: Largest ``|x|`` the term holds for.
-        crossings: Coefficients of the filter, a series in ``x / limit`` of the term's parity.
-        alignment: Coefficients of the weight, a series in ``mu`` of the term's parity.
+        odd: Whether the terms are odd in both ``x`` and ``mu`` and imaginary, rather than even and real.
+        limit: Largest ``|x|`` the terms hold for.
+        crossings: Coefficients of the filters, shape ``(degrees, terms)``: series in ``x / limit`` of this parity.
+        alignment: Coefficients of the weights, shape ``(degrees, terms)``: series in ``mu`` of this parity.
     """
 
     odd: bool
@@ -171,17 +170,21 @@ class ResidualTerm:
     crossings: np.ndarray
     alignment: np.ndarray
 
-    def response(self, x: Any) -> Any:
-        """Return the filter at ``x = f L / c``, to be multiplied by ``i`` if the term is odd."""
-        return _parity_series(self.crossings, x / self.limit, odd=self.odd)
+    def __len__(self) -> int:
+        """Return the number of terms."""
+        return self.crossings.shape[1]
 
-    def weight(self, mu: Any) -> Any:
-        """Return the weight at the alignment ``mu``."""
-        return _parity_series(self.alignment, mu, odd=self.odd)
+    def response(self, term: Any, x: Any, *, xp: Any = np) -> Any:
+        """Return a term's filter at ``x = f L / c``, to be multiplied by ``i`` if the terms are odd."""
+        return _parity_series(xp.asarray(self.crossings)[:, term], x / self.limit, odd=self.odd)
+
+    def weight(self, term: Any, mu: Any, *, xp: Any = np) -> Any:
+        """Return a term's weight at the alignment ``mu``."""
+        return _parity_series(xp.asarray(self.alignment)[:, term], mu, odd=self.odd)
 
 
 @functools.lru_cache(maxsize=64)
-def residual_terms(max_arm_light_crossings: float) -> tuple[ResidualTerm, ...]:
+def residual_terms(max_arm_light_crossings: float) -> tuple[ResidualTerms, ResidualTerms]:
     """Return the residual less one, ``R(x, mu) - 1``, as a short sum of filters times weights.
 
     The real part of :func:`~gwmock_signal.projection.kernels.finite_arm_residual` is even in ``x`` and in
@@ -193,6 +196,9 @@ def residual_terms(max_arm_light_crossings: float) -> tuple[ResidualTerm, ...]:
     residual's phases grows with it): 10 terms for 10 km arms and 12 for 15 km, for ``x`` up to that at 8192 Hz.
     Each filter is a real polynomial of low degree, where the residual at one of :func:`alignment_nodes` takes
     two complex exponentials and two sines.
+
+    Returns:
+        The even terms and the odd ones.
 
     Raises:
         ValueError: If the expansion does not reach the tolerance, which would take arms of hundreds of
@@ -211,31 +217,48 @@ def residual_terms(max_arm_light_crossings: float) -> tuple[ResidualTerm, ...]:
     fitted = finite_arm_residual(limit * points[:, None], points[None, :], xp=np) - 1.0
     checked = limit * np.linspace(0.0, 1.0, 101)[:, None]
     exact = finite_arm_residual(checked, _CHECKED_ALIGNMENTS[None, :], xp=np) - 1.0
-    terms: list[ResidualTerm] = []
+    parts: list[ResidualTerms] = []
     for odd, values, wanted in ((False, fitted.real, exact.real), (True, fitted.imag, exact.imag)):
         coefficients = (to_coefficients @ values @ to_coefficients.T)[int(odd) :: 2, int(odd) :: 2]
         left, singular, right = np.linalg.svd(coefficients)
-        total = np.zeros_like(wanted)
-        for rank, value in enumerate(singular):
-            term = ResidualTerm(odd, limit, _trimmed(value * left[:, rank], 1.0), _trimmed(right[rank], value))
-            terms.append(term)
-            total += term.response(checked) * term.weight(_CHECKED_ALIGNMENTS)
+        for count_kept in range(1, singular.size + 1):
+            filters = _trimmed(left[:, :count_kept] * singular[:count_kept], 1.0)
+            weights = _trimmed(right[:count_kept].T, singular[:count_kept])
+            part = ResidualTerms(odd, limit, filters, weights)
+            total = sum(part.response(k, checked) * part.weight(k, _CHECKED_ALIGNMENTS) for k in range(count_kept))
             if np.max(np.abs(total - wanted)) < tolerance:
+                parts.append(part)
                 break
         else:
             raise ValueError(
                 f"The finite-arm residual at {limit:.3g} arm light crossings per period cannot be expanded within "
                 f"{tolerance:g}. That is far beyond any ground-based arm at a usual sample rate."
             )
-    return tuple(terms)
+    return parts[0], parts[1]
 
 
-def _trimmed(coefficients: np.ndarray, scale: float) -> np.ndarray:
-    """Return ``coefficients`` without the trailing ones that, times ``scale``, are rounding noise, read-only."""
-    kept = np.flatnonzero(np.abs(coefficients) * scale > _RESIDUAL_COEFFICIENT_FLOOR)
-    coefficients = coefficients[: kept[-1] + 1 if kept.size else 1].copy()
-    coefficients.setflags(write=False)
-    return coefficients
+def _trimmed(coefficients: np.ndarray, scale: Any) -> np.ndarray:
+    """Return ``(degrees, terms)`` coefficients without what is, times ``scale``, rounding noise, read-only."""
+    kept = np.where(np.abs(coefficients) * scale > _RESIDUAL_COEFFICIENT_FLOOR, coefficients, 0.0)
+    degrees = np.flatnonzero(np.any(kept != 0.0, axis=1))
+    kept = kept[: degrees[-1] + 1 if degrees.size else 1].copy()
+    kept.setflags(write=False)
+    return kept
+
+
+def _repeat(count: int, body: Callable[[Any, Any], Any], value: Any, *, xp: Any) -> Any:
+    """Return ``value`` after ``value = body(k, value)`` for each ``k`` below ``count``.
+
+    A compiled loop on the device. Unrolled there, every pass would be compiled with its own copy of what the
+    body reads from outside it: the sines of the arm's alignment were evaluated again for each term.
+    """
+    if xp is np:
+        for k in range(count):
+            value = body(k, value)
+        return value
+    import jax  # noqa: PLC0415 — optional [jax] dep, kept out of module import
+
+    return jax.lax.fori_loop(0, count, body, value)
 
 
 def _fast_length(minimum: int) -> int:
@@ -388,11 +411,15 @@ def _apply_residual_midway(  # noqa: PLR0913 -- the two series and their geometr
     frequency = xp.arange(length // 2 + 1, dtype=xp.float64) * (sample_rate / length)
     halves = halves * xp.exp(-1j * math.pi * frequency / sample_rate)
     strain = arm_strain
-    for term in residual_terms(crossing * sample_rate):
-        here = term.response(frequency * crossing)
-        aliased = term.response((frequency - sample_rate) * crossing)
-        spectrum = (0.5j if term.odd else 0.5) * ((here + aliased) * samples + (here - aliased) * halves)
-        strain = strain + term.weight(alignment) * xp.fft.irfft(spectrum, n=length)[:count]
+    for terms in residual_terms(crossing * sample_rate):
+
+        def add_term(term: Any, strain: Any, terms: ResidualTerms = terms) -> Any:
+            here = terms.response(term, frequency * crossing, xp=xp)
+            aliased = terms.response(term, (frequency - sample_rate) * crossing, xp=xp)
+            spectrum = (0.5j if terms.odd else 0.5) * ((here + aliased) * samples + (here - aliased) * halves)
+            return strain + terms.weight(term, alignment, xp=xp) * xp.fft.irfft(spectrum, n=length)[:count]
+
+        strain = _repeat(len(terms), add_term, strain, xp=xp)
     return strain
 
 
