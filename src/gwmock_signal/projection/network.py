@@ -440,8 +440,10 @@ def _project_rotating_on_device(  # noqa: PLR0913
 
     The device function is the same algorithm step for step -- per-sample delay, per-sample
     antenna pattern, one resampling of the polarizations at the delayed times -- and both call
-    :func:`~gwmock_signal.projection.resampling.edge_padding` and the same kernel constants, so
-    neither can pad or window differently from the other.
+    :func:`~gwmock_signal.projection.resampling.edge_padding`, so neither can pad differently from the
+    other. With the default kernel constants, a ``tapered`` signal's oversampled series is read here with
+    the shorter kernel that is as accurate for it
+    (:func:`~gwmock_signal.projection.resampling.oversampled_read_weights`).
 
     Sidereal time is the one place the two differ in form rather than arithmetic. The host path
     asks Astropy for GMST at every sample; the device path, because Astropy cannot be traced, takes
@@ -652,7 +654,8 @@ def project_polarizations_to_network(  # noqa: PLR0913
             rather than automatic: an implicit switch on whether JAX imports would make the
             numerical output depend on what happens to be installed.
         sinc_taps: Taps in the band-limited resampling kernel used by the
-            ``earth_rotation=True`` branch. More taps cost arithmetic and buy accuracy.
+            ``earth_rotation=True`` branch. More taps cost arithmetic and buy accuracy. At the default
+            taps and shape, ``backend="jax"`` reads a ``tapered`` signal with a shorter kernel, as accurate.
         kaiser_beta: Kaiser window shape parameter for that kernel.
         tapered: Whether the polarizations are a whole signal that falls smoothly to zero at both
             ends, such as a generated compact-binary waveform. If so, the ``earth_rotation=True``

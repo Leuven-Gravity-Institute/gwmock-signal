@@ -220,6 +220,45 @@ def antenna_pattern(  # noqa: PLR0913 -- the five projection inputs plus the arr
     return xp.sum(x * dx - y * dy, axis=-1), xp.sum(x * dy + y * dx, axis=-1)
 
 
+def arm_pattern(  # noqa: PLR0913 -- the five projection inputs plus the array namespace
+    arm: Any,
+    gmst: Any,
+    right_ascension: Any,
+    declination: Any,
+    polarization_angle: Any,
+    *,
+    xp: Any,
+) -> tuple[Any, Any, Any]:
+    """Return one arm's antenna-pattern factors and its alignment with the source, ``(F+, Fx, mu)``.
+
+    The factors are those of :func:`antenna_pattern` for the tensor ``outer(arm, arm) / 2``, and ``mu`` is the
+    cosine between the arm and the direction to the source. For such a tensor they follow from the arm's
+    components along the polarization basis alone, a few products per sample.
+
+    Args:
+        arm: The arm's Earth-fixed unit vector.
+        gmst: Greenwich Mean Sidereal Time in radians.
+        right_ascension: Source right ascension in radians, in the mean equator and equinox of date.
+        declination: Source declination in radians.
+        polarization_angle: Polarization angle in radians.
+        xp: Array namespace, :mod:`numpy` or :mod:`jax.numpy`.
+
+    Returns:
+        ``(f_plus, f_cross, mu)``, each of the broadcast shape of the angles.
+    """
+    gha = gmst - right_ascension
+    cosgha, singha = xp.cos(gha), xp.sin(gha)
+    cosdec, sindec = xp.cos(declination), xp.sin(declination)
+    cospsi, sinpsi = xp.cos(polarization_angle), xp.sin(polarization_angle)
+    # Components along the basis at zero polarization angle, then turned by the angle.
+    toward = arm[0] * cosgha - arm[1] * singha
+    along_x = -arm[0] * singha - arm[1] * cosgha
+    along_y = arm[2] * cosdec - sindec * toward
+    x = cospsi * along_x + sinpsi * along_y
+    y = cospsi * along_y - sinpsi * along_x
+    return 0.5 * (x * x - y * y), x * y, cosdec * toward + arm[2] * sindec
+
+
 def time_delay_from_geocenter(
     location: Any,
     gmst: Any,

@@ -338,8 +338,8 @@ at 1.3 GB; projecting it costs what any 2048 s projection costs (below).
 ## Long signals are projected in blocks
 
 The rotating projection keeps per-sample intermediates for its whole input:
-about 1.7 kB a sample with `projection_backend="jax"` for three detectors with
-every effect on (2048 s at 8192 Hz: 29 GB). A binary neutron star from 2.5 Hz
+about 0.3 kB a sample with `projection_backend="jax"` on a CPU with every effect
+on, and about 1.3 kB on an accelerator, as compiled. A binary neutron star from 2.5 Hz
 has a buffer of $1.6 \times 10^4$ s or more, which one call cannot project in
 bounded memory. With `earth_rotation` on, `simulate` therefore projects any
 signal longer than `MAX_PROJECTION_BLOCK_SAMPLES` ($2^{21}$ samples, 256 s at
@@ -363,8 +363,7 @@ the conditioning taper: below $10^{-4}$ of the peak for every model measured,
 the bound used for content left outside a buffer ($7.2 \times 10^{-6}$ for IMRPhenomXPHM
 with multibanding off, $6.4 \times 10^{-5}$ with it on, $3.9 \times 10^{-5}$
 for IMRPhenomNSBH). Skipping it halves the projection of
-a median binary neutron star from 2.5 Hz (8466 s of a 16,384 s buffer: 2099 s
-and 9.6 GB with jax for three detectors at 8192 Hz, two threads).
+a median binary neutron star from 2.5 Hz (8466 s of a 16,384 s buffer).
 
 Block-wise and one-call projection agree to $4 \times 10^{-6}$ of the
 detector's peak where both run (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s
@@ -461,10 +460,17 @@ midpoint.
   signal at 8192 Hz on a three-detector triangle.
 - With `tapered=True`, each arm read a second time, half a sample later, for the
   residual. On the host that about doubles the finite-arm projection's time (421
-  s against 216 s for 512 s at 8192 Hz on a triangle, two threads); on the
-  device it added 18% at 2048 s (159 s against 134 s) and lowered the peak
-  memory, from 20.8 GB to 17.0 GB, since the residual's response is no longer a
-  constant of the compiled kernel.
+  s against 216 s for 512 s at 8192 Hz on a triangle, two threads).
+
+The device projection reads a tapered signal, which it has oversampled by two,
+with a kernel of 47 taps in place of 127: with nothing above half its Nyquist
+frequency to read, the shorter kernel is as accurate, to 2e-14 of the peak. It
+takes the round trip's filter as a sum of about ten products of a function of
+frequency and a function of the arm's angle, and on a CPU it works through the
+samples in blocks that fit the processor's cache. For an ET triangle at 8192 Hz
+with every effect on, one CPU thread projects 256 s of a day-long signal in 28 s
+and 1.8 GB, compilation included, against 112 s and 5.0 GB in version 0.25.0.
+Another `sinc_taps` or `kaiser_beta` than the default is used as given.
 
 ## Scientific notes
 
