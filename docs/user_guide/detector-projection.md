@@ -333,7 +333,16 @@ generate both ways:
   `projection_backend="numpy"` and `"jax"`.
 
 Generating a 2048 s window of the twelve-day binary takes 1 to 10 s and peaks
-at 1.3 GB; projecting it costs what any 2048 s projection costs (below).
+at 1.3 GB. The time hardly depends on the window's length, because the margins are
+hours long, so up to $2^{24}$ samples (2048 s at 8192 Hz) are generated in one
+call and cut into the blocks that are projected (below). Generated in stretches
+of another length, the same samples differ by about $2 \times 10^{-7}$ of their
+peak, which is within the accuracy above.
+
+Before the signal's content begins, a window is zero, as the whole signal's strain
+leaves out the padding there (below). Days before `reference_time` the delay that is
+left can bring the content forward, by up to 11 s at twelve days, and the window is
+zero before that.
 
 ## Long signals are projected in blocks
 
@@ -350,10 +359,11 @@ rotating projection's 86,400 s. With `earth_rotation`
 off the projection holds no per-sample rotation and stays one call. Each block is projected from its own piece
 of the polarizations: the block, the projection's margins and a 2 s raised-cosine
 taper to zero beyond them, projected as a whole tapered signal is. Every piece of
-one call has the same length, so one compiled device kernel serves them all.
+one call has the same length, so one compiled device kernel serves them all at one
+sampling rate.
 The strain a window or a block-wise projection returns is a crop of the
 projection, so injection treats its ends as untapered. A signal
-generated whole is sliced from its buffer; a window is generated block by block.
+generated whole is sliced from its buffer.
 
 The blocks of a signal generated whole start where its content begins, from the
 waveform backend's plan (`signal_start_duration`), and run to the buffer's end.
@@ -364,11 +374,46 @@ the bound used for content left outside a buffer ($7.2 \times 10^{-6}$ for IMRPh
 with multibanding off, $6.4 \times 10^{-5}$ with it on, $3.9 \times 10^{-5}$
 for IMRPhenomNSBH). Skipping it halves the projection of
 a median binary neutron star from 2.5 Hz (8466 s of a 16,384 s buffer).
+`CBCSimulator.strain_start_duration` gives the seconds before coalescence at which
+the returned strain starts, for a caller that assigns events to segments;
+`pre_coalescence_duration` gives where the buffer starts.
 
 Block-wise and one-call projection agree to $4 \times 10^{-6}$ of the
 detector's peak where both run (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s
 blocks, numpy and jax alike). A signal of at most `MAX_PROJECTION_BLOCK_SAMPLES`
 takes the one-call path, unchanged, padding included.
+
+### Blocks at a reduced sampling rate
+
+Hours before its merger, a light binary holds nothing above a few tens of hertz,
+and a sample costs the same to project whatever it holds. A block is therefore
+projected at 256 Hz, or else at 1024 Hz, when its content allows it and the rate
+divides the sampling frequency. The block's polarizations fall to zero at both ends,
+so cutting their spectrum at the reduced rate's Nyquist frequency resamples them
+exactly, and the projected strain is interpolated back onto the output lattice by
+extending its spectrum with zeros. Before a rate is used, the content it would cut
+is transformed back, over the block and everything the projection reads beyond it:
+if its largest sample is above `REDUCED_RATE_TOLERANCE` ($10^{-8}$) of the
+polarizations' peak in the block, the next rate is tried, and then the full one.
+A block beside margins more than twice as loud as itself, as where a signal sets
+in, is projected at the full rate: the projection's kernel errs in proportion to
+all it reads, the margins included.
+A block projected at the full rate is computed as if there were no reduced rate.
+A signal that takes the one-call path is always projected at the full rate.
+
+The content cut sets the error. Every detector's strain is within
+$2 \times 10^{-8}$ of the full-rate projection, relative to the polarizations'
+peak in the block, which is far below the $4 \times 10^{-6}$ between block-wise and
+one-call projection. The error is an amplitude, the same for every detector: a
+detector that is almost blind to the source has less strain to compare it with. In
+256 s blocks at 8192 Hz with every effect on, the largest difference measured was
+$4 \times 10^{-9}$ of the strain's own peak for IMRPhenomXPHM and
+$1 \times 10^{-10}$ for IMRPhenomXP_NRTidalv3, which needed 1024 Hz.
+
+A block in which the solar-system tables' expansion steps between two entries (up
+to $5 \times 10^{-8}$ s of delay, every 7200 s) is the exception. The reduced rate
+rounds the step off, and the strain near it differs by up to $10^{-6}$ of the peak
+($5 \times 10^{-7}$ measured), no more than the step itself moves it.
 
 The blocks bound the projection's working memory, not the generation's or the
 output's. Generating a buffer whole peaks at about 68 bytes a sample (measured:
@@ -470,6 +515,8 @@ frequency and a function of the arm's angle, and on a CPU it works through the
 samples in blocks that fit the processor's cache. For an ET triangle at 8192 Hz
 with every effect on, one CPU thread projects 256 s of a day-long signal in 28 s
 and 1.8 GB, compilation included, against 112 s and 5.0 GB in version 0.25.0.
+Those are times at the full rate; far from the merger the
+[reduced sampling rate](#blocks-at-a-reduced-sampling-rate) is faster.
 Another `sinc_taps` or `kaiser_beta` than the default is used as given.
 
 ## Scientific notes
