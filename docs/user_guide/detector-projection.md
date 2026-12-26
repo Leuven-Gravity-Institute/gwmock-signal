@@ -391,19 +391,24 @@ so cutting their spectrum at the reduced rate's Nyquist frequency resamples them
 exactly, and the projected strain is interpolated back onto the output lattice by
 extending its spectrum with zeros. Before a rate is used, the content it would cut
 is transformed back: if its largest sample is above `REDUCED_RATE_TOLERANCE`
-($10^{-8}$) of the block's peak, the next rate is tried, and then the full one.
+($10^{-8}$) of the polarizations' peak in the block, the next rate is tried, and then
+the full one.
 A block projected at the full rate is computed as if there were no reduced rate.
 A signal that takes the one-call path is always projected at the full rate.
 
-The content cut sets the error: against the full rate, in 256 s blocks at
-8192 Hz with every effect on, the strain differed by up to
-$4 \times 10^{-9}$ of the block's peak for IMRPhenomXPHM and by up to
-$1 \times 10^{-10}$ for IMRPhenomXP_NRTidalv3, which needed 1024 Hz. That is far
-below the $4 \times 10^{-6}$ between block-wise and one-call projection. A block
-in which the solar-system tables' expansion steps between two entries (up to
-$5 \times 10^{-8}$ s of delay, every 7200 s) is the exception. The reduced rate
-rounds the step off, and the strain near it differs by up to
-$5 \times 10^{-7}$ of the peak, no more than the step itself moves it.
+The content cut sets the error. Every detector's strain is within
+$2 \times 10^{-8}$ of the full-rate projection, relative to the polarizations'
+peak in the block, which is far below the $4 \times 10^{-6}$ between block-wise and
+one-call projection. The error is an amplitude, the same for every detector: a
+detector that is almost blind to the source has less strain to compare it with. In
+256 s blocks at 8192 Hz with every effect on, the largest difference measured was
+$4 \times 10^{-9}$ of the strain's own peak for IMRPhenomXPHM and
+$1 \times 10^{-10}$ for IMRPhenomXP_NRTidalv3, which needed 1024 Hz.
+
+A block in which the solar-system tables' expansion steps between two entries (up
+to $5 \times 10^{-8}$ s of delay, every 7200 s) is the exception. The reduced rate
+rounds the step off, and the strain near it differs by up to $10^{-6}$ of the peak
+($5 \times 10^{-7}$ measured), no more than the step itself moves it.
 
 The blocks bound the projection's working memory, not the generation's or the
 output's. Generating a buffer whole peaks at about 68 bytes a sample (measured:

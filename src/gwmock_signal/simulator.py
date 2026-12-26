@@ -535,7 +535,10 @@ class TransientSimulator(GWSimulator):
 
             A block, of a whole signal or of a window, with no content near the Nyquist frequency is projected at a
             reduced sampling rate and interpolated back, when what that rate cannot carry is below
-            :data:`REDUCED_RATE_TOLERANCE` of the block's peak.
+            :data:`REDUCED_RATE_TOLERANCE` of the polarizations' peak in the block.
+
+            A window's polarizations are generated in one call for each :data:`MAX_WINDOW_PIECE_SAMPLES` samples or
+            fewer, whatever the number of blocks they are projected in.
 
         Note:
             Which implementation projects is read from :attr:`projection_backend`, not taken
@@ -736,9 +739,10 @@ _REDUCED_RATES_HZ = (256.0, 1024.0)
 
 
 #: The largest sample of the polarizations' content above a reduced rate's Nyquist frequency, relative to the
-#: block's peak, for which a block is projected at that rate. The strain then differs from the full-rate projection by
-#: about as much, except where the solar-system tables' expansion steps between entries (up to 5e-8 s of
-#: delay, :mod:`~gwmock_signal.projection.solar_system`): the reduced rate rounds the step off.
+#: polarizations' peak in the block (its margins left out), for which a block is projected at that rate. Every
+#: detector's strain is then within twice this of the full-rate projection, relative to the same peak, except where the
+#: solar-system tables' expansion steps between entries (up to 5e-8 s of delay,
+#: :mod:`~gwmock_signal.projection.solar_system`): the reduced rate rounds the step off.
 REDUCED_RATE_TOLERANCE = 1e-8
 
 
@@ -757,8 +761,9 @@ def _project_at_reduced_rate(
     spectrum at the reduced rate's Nyquist frequency, projected onto every ``n``-th point of *grid*, and interpolated
     back onto *grid* by extending the strain's spectrum with zeros.
 
-    What is cut is transformed back and compared with the peak, ``margin`` samples in from the ends less what the
-    projection's kernel reads beyond them: the tapers nearer the ends have a wider spectrum and are discarded.
+    What is cut is transformed back, over the samples the caller keeps and what the projection's kernel reads beyond
+    them, and compared with the peak of the samples kept. The tapers nearer the ends have a wider spectrum and are
+    discarded, and a louder signal in the margins says nothing of the block's own accuracy.
 
     Args:
         hp: Plus polarization.
@@ -769,12 +774,12 @@ def _project_at_reduced_rate(
 
     Returns:
         Each detector's strain at the full rate, or ``None`` if every reduced rate would leave out more than
-        :data:`REDUCED_RATE_TOLERANCE` of the block's peak.
+        :data:`REDUCED_RATE_TOLERANCE` of the polarizations' peak in the block.
     """
     fs = float(hp.sample_rate)
     data = np.stack([np.asarray(hp.data, dtype=float), np.asarray(hc.data, dtype=float)])
     n = data.shape[1]
-    peak = np.max(np.abs(data))
+    peak = np.max(np.abs(data[:, margin : n - margin]))
     for rate in _REDUCED_RATES_HZ:
         if rate >= fs or fs % rate:
             continue

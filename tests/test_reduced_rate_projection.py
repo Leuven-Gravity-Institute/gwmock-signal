@@ -195,6 +195,83 @@ def test_the_tolerance_decides_which_rate_a_block_gets(rates):
     assert rate_for(600.0, 3.0 * tolerance) == fs
 
 
+def test_a_loud_signal_in_the_margins_does_not_hide_what_a_block_loses(rates):
+    """The margins are discarded, so the content cut is measured against the samples that are kept."""
+    fs, seconds, margin = 8192.0, 64, 3 * 8192
+    t = np.arange(round(seconds * fs)) / fs
+    block = 1e-3 * np.sin(2 * np.pi * 10.0 * t) + 5e-9 * np.sin(2 * np.pi * 150.0 * t)
+    block *= np.clip(np.minimum(t, seconds - t), 0.0, 1.0)
+    loud = np.exp(-0.5 * ((t - 62.5) / 0.1) ** 2)
+    assert np.max(loud[: t.size - margin]) < 1e-3
+    quiet = TimeSeries(np.zeros(t.size), t0=_TC, sample_rate=fs)
+
+    def project(plus, cross, grid, _):
+        rates.append(float(plus.sample_rate))
+        return {"plus": plus}
+
+    module._project_at_reduced_rate(
+        TimeSeries(block + loud, t0=_TC, sample_rate=fs),
+        quiet,
+        project=project,
+        grid=SamplingGrid(_TC, fs),
+        margin=margin,
+    )
+    assert rates == [1024.0]
+
+
+class _Tones(CBCSimulator):
+    """A window of a loud tone in the plus polarization and, at the tolerance, one that 256 Hz cuts in the cross."""
+
+    loud = 60.0
+
+    def generate_window_polarizations(self, params, sampling_frequency, minimum_frequency, window):
+        t = window[0] - _TC + np.arange(round((window[1] - window[0]) * sampling_frequency)) / sampling_frequency
+        plus = np.sin(2 * np.pi * self.loud * t)
+        cross = 0.9 * module.REDUCED_RATE_TOLERANCE * np.sin(2 * np.pi * 150.0 * t)
+        return tuple(TimeSeries(data, t0=window[0], sample_rate=sampling_frequency) for data in (plus, cross))
+
+
+def test_a_detector_blind_to_the_loud_polarization_keeps_the_bound(monkeypatch, rates):
+    """The bound is an amplitude: relative to the polarizations' peak it holds where the detector sees little of them."""
+    fs, middle = 2048.0, _TC - 7000.0
+    simulator = _Tones("IMRPhenomXPHM", waveform_backend=LALSimulationBackend(f_ref=2.0))
+
+    def run(angle: float) -> np.ndarray:
+        window = (middle - 32.0, middle + 32.0)
+        strain = simulator.simulate(
+            {**_LIGHT, "polarization_angle": angle}, ["H1"], sampling_frequency=fs, minimum_frequency=2.5, window=window
+        )
+        return np.asarray(strain["H1"].data)
+
+    at = slice(round(32.0 * fs), round(32.1 * fs))
+    upright, diagonal = run(0.0)[at], run(np.pi / 4)[at]
+    blind = 0.5 * np.arctan2(-(upright @ upright), diagonal @ upright)
+    rates.clear()
+    reduced = run(blind)
+    assert rates == [256.0]
+    full = _at_the_full_rate(monkeypatch, lambda: run(blind))
+    assert np.max(np.abs(full)) < 0.01  # of the polarizations' peak, 1
+    assert 0.1 * module.REDUCED_RATE_TOLERANCE < np.max(np.abs(reduced - full)) < 2 * module.REDUCED_RATE_TOLERANCE
+
+
+@pytest.mark.parametrize("frequency", [100.0, 127.0, 480.0, 1000.0])
+def test_a_tone_near_the_nyquist_frequency_of_a_reduced_rate_keeps_the_bound(monkeypatch, rates, frequency):
+    """The projection's kernel is worst there; the block's ends widen such a tone enough for the next rate to be taken."""
+    middle = _TC - 7000.0
+    simulator = _Tones("IMRPhenomXPHM", waveform_backend=LALSimulationBackend(f_ref=2.0))
+    simulator.loud = frequency
+
+    def run() -> np.ndarray:
+        window = (middle - 32.0, middle + 32.0)
+        strain = simulator.simulate(_LIGHT, ["E1"], sampling_frequency=4096.0, minimum_frequency=2.5, window=window)
+        return np.asarray(strain["E1"].data)
+
+    reduced = run()
+    full = _at_the_full_rate(monkeypatch, run)
+    assert np.max(np.abs(full)) > 0.05
+    assert np.max(np.abs(reduced - full)) < 2 * module.REDUCED_RATE_TOLERANCE
+
+
 @pytest.mark.parametrize("fs", [256.0, 1000.0, 1536.5])
 def test_a_rate_the_reduced_ones_do_not_divide_is_left_as_it_is(rates, fs):
     """No block lattice of a reduced rate lies on such a grid, so the full rate is used."""
