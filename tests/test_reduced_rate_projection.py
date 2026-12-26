@@ -200,8 +200,8 @@ def test_a_loud_signal_in_the_margins_does_not_hide_what_a_block_loses(rates):
     """The margins are discarded, so the content cut is measured against the samples that are kept."""
     fs, seconds, margin = 8192.0, 64, 3 * 8192
     t = np.arange(round(seconds * fs)) / fs
-    block = 1e-3 * np.sin(2 * np.pi * 10.0 * t) + 5e-9 * np.sin(2 * np.pi * 150.0 * t)
-    block *= np.clip(np.minimum(t, seconds - t), 0.0, 1.0)
+    block = 0.6 * np.sin(2 * np.pi * 10.0 * t) + 0.85e-8 * np.sin(2 * np.pi * 150.0 * t)
+    block *= np.sin(np.pi * t / seconds) ** 2
     loud = np.exp(-0.5 * ((t - 62.5) / 0.1) ** 2)
     assert np.max(loud[: t.size - margin]) < 1e-3
     quiet = TimeSeries(np.zeros(t.size), t0=_TC, sample_rate=fs)
@@ -219,6 +219,57 @@ def test_a_loud_signal_in_the_margins_does_not_hide_what_a_block_loses(rates):
         delay=0.0,
     )
     assert rates == [1024.0]
+
+
+def test_a_short_margin_limits_the_taper_of_the_strain():
+    """Only samples the caller discards are tapered before the strain is interpolated: none here."""
+    fs, seconds = 2048.0, 16
+    t = np.arange(round(seconds * fs)) / fs
+    block = np.sin(2 * np.pi * 10.0 * t) * np.sin(np.pi * t / seconds) ** 2
+    strain = module._project_at_reduced_rate(
+        TimeSeries(block, t0=_TC, sample_rate=fs),
+        TimeSeries(np.zeros(t.size), t0=_TC, sample_rate=fs),
+        project=lambda plus, *_: {"plus": plus},
+        grid=SamplingGrid(_TC, fs),
+        margin=0,
+        delay=0.0,
+    )
+    assert np.max(np.abs(np.asarray(strain["plus"].data)[: t.size] - block)) < 2 * module.REDUCED_RATE_TOLERANCE
+
+
+class _PulseOutside(CBCSimulator):
+    """A 10 Hz tone of amplitude *quiet*, and a smooth pulse of amplitude 1, all below 128 Hz, 4.5 s after the window."""
+
+    middle, half, quiet = _TC - 864_000.0, 4.0, 1.0
+
+    def _content_start(self, params, sampling_frequency, minimum_frequency):
+        return None
+
+    def generate_window_polarizations(self, params, sampling_frequency, minimum_frequency, window):
+        t = (
+            window[0]
+            - self.middle
+            + np.arange(round((window[1] - window[0]) * sampling_frequency)) / sampling_frequency
+        )
+        plus = self.quiet * np.sin(2 * np.pi * 10.0 * t) + np.exp(-0.5 * ((t - self.half - 4.5) / 0.3) ** 2)
+        return tuple(TimeSeries(data, t0=window[0], sample_rate=sampling_frequency) for data in (plus, 0.0 * plus))
+
+
+@pytest.mark.parametrize(("quiet", "rate"), [(1e-7, 2048.0), (1e-3, 2048.0), (1.1, 256.0)])
+def test_a_quiet_block_beside_a_loud_margin_keeps_the_bound(monkeypatch, rates, quiet, rate):
+    """Ten days from the coalescence the solar-system delay reads the pulse into the window, with the kernel's error."""
+    simulator = _PulseOutside("IMRPhenomXPHM", waveform_backend=LALSimulationBackend(f_ref=2.0))
+    simulator.quiet = quiet
+    window = (simulator.middle - simulator.half, simulator.middle + simulator.half)
+
+    def run() -> np.ndarray:
+        strain = simulator.simulate(_LIGHT, ["E1"], sampling_frequency=2048.0, minimum_frequency=2.5, window=window)
+        return np.asarray(strain["E1"].data)
+
+    reduced = run()
+    assert rates == [rate]
+    full = _at_the_full_rate(monkeypatch, run)
+    assert np.max(np.abs(reduced - full)) < 2 * module.REDUCED_RATE_TOLERANCE * quiet
 
 
 class _Tones(CBCSimulator):

@@ -752,6 +752,11 @@ _REDUCED_RATES_HZ = (256.0, 1024.0)
 #: :mod:`~gwmock_signal.projection.solar_system`): the reduced rate rounds the step off.
 REDUCED_RATE_TOLERANCE = 1e-8
 
+#: How much louder than the block its margins may be, as a ratio of the polarizations' peaks, for a reduced rate to be
+#: used. The projection's kernel errs in proportion to what it reads (3e-9 of it at a reduced rate), and it reads the
+#: margins, so beside a much louder signal that error would be large for the block.
+_LOUDEST_MARGIN = 2.0
+
 
 def _project_at_reduced_rate(  # noqa: PLR0913 - the block and how it is projected, from one call site
     hp: TimeSeries,
@@ -770,8 +775,9 @@ def _project_at_reduced_rate(  # noqa: PLR0913 - the block and how it is project
     back onto *grid* by extending the strain's spectrum with zeros.
 
     What is cut is transformed back, over the samples the caller keeps and all that the projection reads beyond them
-    (*delay*, and its kernels' reach), and compared with the peak of the samples kept. The tapers nearer the ends have a wider spectrum and are
-    discarded, and a louder signal in the margins says nothing of the block's own accuracy.
+    (*delay*, and its kernels' reach), and compared with the peak of the samples kept. The tapers nearer the ends have a
+    wider spectrum and are discarded. Beside margins more than :data:`_LOUDEST_MARGIN` times as loud, no reduced rate
+    is used.
 
     Args:
         hp: Plus polarization.
@@ -784,12 +790,14 @@ def _project_at_reduced_rate(  # noqa: PLR0913 - the block and how it is project
 
     Returns:
         Each detector's strain at the full rate, or ``None`` if every reduced rate would leave out more than
-        :data:`REDUCED_RATE_TOLERANCE` of the polarizations' peak in the block.
+        :data:`REDUCED_RATE_TOLERANCE` of the polarizations' peak in the block, or the margins are too loud.
     """
     fs = float(hp.sample_rate)
     data = np.stack([np.asarray(hp.data, dtype=float), np.asarray(hc.data, dtype=float)])
     n = data.shape[1]
     peak = np.max(np.abs(data[:, margin : n - margin]))
+    if np.max(np.abs(data)) > _LOUDEST_MARGIN * peak:
+        return None
     for rate in _REDUCED_RATES_HZ:
         if rate >= fs or fs % rate:
             continue
@@ -811,11 +819,10 @@ def _project_at_reduced_rate(  # noqa: PLR0913 - the block and how it is project
             SamplingGrid(grid.epoch, rate),
             True,  # the margin, and so the length, differs from one signal to the next
         )
-        # A delay of seconds moves the signal past an end of the array, so its tapers no longer end the strain.
-        return {
-            name: _interpolated(_taper_ends(series, _WINDOW_TAPER_SECONDS), factor)
-            for name, series in projected.items()
-        }
+        # A delay of seconds moves the signal past an end of the array, so its tapers no longer end the strain. Only
+        # what the caller discards is tapered.
+        taper = min(_WINDOW_TAPER_SECONDS, margin / fs)
+        return {name: _interpolated(_taper_ends(series, taper), factor) for name, series in projected.items()}
     return None
 
 

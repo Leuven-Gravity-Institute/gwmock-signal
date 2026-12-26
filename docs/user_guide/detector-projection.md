@@ -390,9 +390,12 @@ divides the sampling frequency. The block's polarizations fall to zero at both e
 so cutting their spectrum at the reduced rate's Nyquist frequency resamples them
 exactly, and the projected strain is interpolated back onto the output lattice by
 extending its spectrum with zeros. Before a rate is used, the content it would cut
-is transformed back, over the block and everything the projection reads beyond it: if its largest sample is above `REDUCED_RATE_TOLERANCE`
-($10^{-8}$) of the polarizations' peak in the block, the next rate is tried, and then
-the full one.
+is transformed back, over the block and everything the projection reads beyond it:
+if its largest sample is above `REDUCED_RATE_TOLERANCE` ($10^{-8}$) of the
+polarizations' peak in the block, the next rate is tried, and then the full one.
+A block beside margins more than twice as loud as itself, as where a signal sets
+in, is projected at the full rate: the projection's kernel errs in proportion to
+all it reads, the margins included.
 A block projected at the full rate is computed as if there were no reduced rate.
 A signal that takes the one-call path is always projected at the full rate.
 
