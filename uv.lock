@@ -788,7 +788,7 @@ wheels = [
 
 [[package]]
 name = "gwmock-noise"
-version = "0.24.0"
+version = "0.25.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "gwmock-data" },
@@ -798,9 +798,9 @@ dependencies = [
     { name = "scipy" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/06/cd/0186c04d2318ba8bc23511758287cf70a57510f718fa0b13f0d7b917cb2c/gwmock_noise-0.24.0.tar.gz", hash = "sha256:e6bbc866699025b0e5b678f7d31feb3144c5bb5d8201278ec245a58529275ef9", size = 1958688, upload-time = "2026-12-20T04:58:49.712Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fe/1c/40a751f4d64c250ea8eef5399eef88bc184099a7fa73da93059d87109ded/gwmock_noise-0.25.0.tar.gz", hash = "sha256:d2f565adddb9fafb487823502dd960ba4f3c6ec7fd348cea9ee542f5a786857d", size = 1966901, upload-time = "2026-12-25T08:22:52.868Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5a/20/525d9c8bf874c56947973d1a5f421776e0fa5baab2db7b5dd0196992d98e/gwmock_noise-0.24.0-py3-none-any.whl", hash = "sha256:1e211c09369a4da76beaf3178dc8bfcdcb7bda01718fcb72a36404fb73cefd81", size = 1485834, upload-time = "2026-12-20T04:58:48.117Z" },
+    { url = "https://files.pythonhosted.org/packages/af/4e/08c4e5dd4a4f6a9406cd454b63b0f56647a000d4853bcdd094c882c3900f/gwmock_noise-0.25.0-py3-none-any.whl", hash = "sha256:df1c66919490b1b920692063704b0ff30a2f137f6d27707504ee2cfc2fed4572", size = 1486716, upload-time = "2026-12-25T08:22:51.313Z" },
 ]
 
 [[package]]
@@ -859,7 +859,7 @@ release = [
 requires-dist = [
     { name = "astropy", specifier = ">=7.1.0" },
     { name = "gwmock-data", specifier = ">=0.4.7" },
-    { name = "gwmock-noise", marker = "extra == 'sgwb'", specifier = ">=0.23.1" },
+    { name = "gwmock-noise", marker = "extra == 'sgwb'", specifier = ">=0.24.1" },
     { name = "gwpy", marker = "extra == 'gwpy'", specifier = ">=4.0.0" },
     { name = "h5py", marker = "extra == 'hdf5'", specifier = ">=3.13.0" },
     { name = "lalsuite", marker = "python_full_version < '3.15'", specifier = ">=7.26" },
