@@ -181,6 +181,7 @@ def test_the_tolerance_decides_which_rate_a_block_gets(rates):
             project=project,
             grid=SamplingGrid(_TC, fs),
             margin=margin,
+            delay=0.0,
         )
         if result is None:
             return fs
@@ -215,6 +216,7 @@ def test_a_loud_signal_in_the_margins_does_not_hide_what_a_block_loses(rates):
         project=project,
         grid=SamplingGrid(_TC, fs),
         margin=margin,
+        delay=0.0,
     )
     assert rates == [1024.0]
 
@@ -272,12 +274,59 @@ def test_a_tone_near_the_nyquist_frequency_of_a_reduced_rate_keeps_the_bound(mon
     assert np.max(np.abs(reduced - full)) < 2 * module.REDUCED_RATE_TOLERANCE
 
 
+class _HighTonesOutside(CBCSimulator):
+    """A quiet 10 Hz tone, and from 0.6 s beyond the window on 150 Hz at *high* of it, which 256 Hz cuts."""
+
+    middle, half, high = _TC, 4.0, 0.0
+
+    def _content_start(self, params, sampling_frequency, minimum_frequency):
+        return None
+
+    def generate_window_polarizations(self, params, sampling_frequency, minimum_frequency, window):
+        t = (
+            window[0]
+            - self.middle
+            + np.arange(round((window[1] - window[0]) * sampling_frequency)) / sampling_frequency
+        )
+        beyond = np.clip(np.abs(t) - self.half - 0.6, 0.0, 1.0)
+        data = np.sin(2 * np.pi * 10.0 * t)
+        data += self.high * (0.5 - 0.5 * np.cos(np.pi * beyond)) * np.sin(2 * np.pi * 150.0 * t)
+        return tuple(TimeSeries(part, t0=window[0], sample_rate=sampling_frequency) for part in (data, data))
+
+
+@pytest.mark.parametrize("days", [-10.0, 10.0])
+@pytest.mark.parametrize(("high", "rate"), [(0.0, 256.0), (3e-4, 1024.0)])
+def test_what_the_solar_system_delay_reads_from_the_margins_is_checked_too(monkeypatch, rates, days, high, rate):
+    """Ten days from the coalescence the delay left after its value and rate there are taken out reads seconds away.
+
+    It also moves the strain past an end of the array that is interpolated back to the full rate.
+    """
+    simulator = _HighTonesOutside("IMRPhenomXPHM", waveform_backend=LALSimulationBackend(f_ref=2.0))
+    simulator.middle, simulator.high = _TC + 86_400.0 * days, high
+    window = (simulator.middle - simulator.half, simulator.middle + simulator.half)
+
+    def run() -> np.ndarray:
+        strain = simulator.simulate(_LIGHT, ["E1"], sampling_frequency=2048.0, minimum_frequency=2.5, window=window)
+        return np.asarray(strain["E1"].data)
+
+    reduced = run()
+    assert rates == [rate]
+    full = _at_the_full_rate(monkeypatch, run)
+    spectrum = np.abs(np.fft.rfft(full * np.hanning(full.size)))
+    # Above 125 Hz: the full rate reads some of the tone beyond the window.
+    assert (np.max(spectrum[1000:]) > 1e-5 * np.max(spectrum)) == (high > 0.0)
+    assert np.max(np.abs(reduced - full)) < 2 * module.REDUCED_RATE_TOLERANCE
+
+
 @pytest.mark.parametrize("fs", [256.0, 1000.0, 1536.5])
 def test_a_rate_the_reduced_ones_do_not_divide_is_left_as_it_is(rates, fs):
     """No block lattice of a reduced rate lies on such a grid, so the full rate is used."""
     zeros = TimeSeries(np.zeros(4096), t0=_TC, sample_rate=fs)
     assert (
-        module._project_at_reduced_rate(zeros, zeros, project=_project, grid=SamplingGrid(_TC, fs), margin=500) is None
+        module._project_at_reduced_rate(
+            zeros, zeros, project=_project, grid=SamplingGrid(_TC, fs), margin=500, delay=0.0
+        )
+        is None
     )
     assert rates == []
 

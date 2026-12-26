@@ -310,11 +310,13 @@ class TransientSimulator(GWSimulator):
         fs = float(sampling_frequency)
         first = math.floor((span[0] - lattice) * fs + 1e-9)
         last = math.ceil((span[1] - lattice) * fs - 1e-9)
-        margin = math.ceil((self.window_padding(params, span, fs) + _WINDOW_TAPER_SECONDS) * fs)
+        padding = self.window_padding(params, span, fs)
+        margin = math.ceil((padding + _WINDOW_TAPER_SECONDS) * fs)
         # No longer than the span, so a short window projects only what it returns, and short enough that a piece,
         # with its margins and the interpolation padding the projection adds at each end, stays within the rotating
         # projection's span (a concern at low sample rates).
         edge = math.ceil(edge_padding(fs, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA))
+        delay = max(padding - _KERNEL_PADDING_SECONDS - edge / fs, 0.0)  # what the padding holds for the solar system
         block = min(
             MAX_PROJECTION_BLOCK_SAMPLES,
             last - first,
@@ -358,7 +360,7 @@ class TransientSimulator(GWSimulator):
             n_left = (len(starts) - number) * block + 2 * margin
             hp, hc = piece(start - margin / fs, block + 2 * margin, n_left)
             hp, hc = _taper_ends(hp, _WINDOW_TAPER_SECONDS), _taper_ends(hc, _WINDOW_TAPER_SECONDS)
-            projected = _project_at_reduced_rate(hp, hc, project=project, grid=grid, margin=margin)
+            projected = _project_at_reduced_rate(hp, hc, project=project, grid=grid, margin=margin, delay=delay)
             if projected is None:
                 projected = project(hp, hc, grid, self.fixed_device_lengths)
             for name, series in projected.items():
@@ -384,7 +386,7 @@ class TransientSimulator(GWSimulator):
         reference = self.timing_reference(params)
         distance = max(abs(window[0] - reference), abs(window[1] - reference))
         return (
-            1.0
+            _KERNEL_PADDING_SECONDS
             + edge_padding(sampling_frequency, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) / float(sampling_frequency)
             + _SOLAR_RESIDUAL_PER_SECOND_SQUARED * distance**2
         )
@@ -670,6 +672,11 @@ _PROJECTION_ONLY_PARAMETERS = frozenset({"right_ascension", "declination", "pola
 _WINDOW_TAPER_SECONDS = 2.0
 
 
+#: Seconds of a window's padding for the finite-arm response, a further kernel and an arm's light time, and for the
+#: wider kernels of a reduced rate: at the lowest, 256 Hz, the two kernels reach 0.6 s.
+_KERNEL_PADDING_SECONDS = 1.0
+
+
 def _taper_ends(series: TimeSeries, seconds: float) -> TimeSeries:
     """Return *series* multiplied by a raised cosine rising over its first *seconds* and falling over its last."""
     n = series.n_samples
@@ -746,13 +753,14 @@ _REDUCED_RATES_HZ = (256.0, 1024.0)
 REDUCED_RATE_TOLERANCE = 1e-8
 
 
-def _project_at_reduced_rate(
+def _project_at_reduced_rate(  # noqa: PLR0913 - the block and how it is projected, from one call site
     hp: TimeSeries,
     hc: TimeSeries,
     *,
     project: Callable[[TimeSeries, TimeSeries, SamplingGrid, bool], dict[str, TimeSeries]],
     grid: SamplingGrid,
     margin: int,
+    delay: float,
 ) -> dict[str, TimeSeries] | None:
     """Project polarizations that fall to zero at both ends at the lowest of :data:`_REDUCED_RATES_HZ` that carries them.
 
@@ -761,8 +769,8 @@ def _project_at_reduced_rate(
     spectrum at the reduced rate's Nyquist frequency, projected onto every ``n``-th point of *grid*, and interpolated
     back onto *grid* by extending the strain's spectrum with zeros.
 
-    What is cut is transformed back, over the samples the caller keeps and what the projection's kernel reads beyond
-    them, and compared with the peak of the samples kept. The tapers nearer the ends have a wider spectrum and are
+    What is cut is transformed back, over the samples the caller keeps and all that the projection reads beyond them
+    (*delay*, and its kernels' reach), and compared with the peak of the samples kept. The tapers nearer the ends have a wider spectrum and are
     discarded, and a louder signal in the margins says nothing of the block's own accuracy.
 
     Args:
@@ -771,6 +779,8 @@ def _project_at_reduced_rate(
         project: Projects ``(plus, cross, grid, fixed_lengths)``.
         grid: The lattice of the strain, at the polarizations' rate.
         margin: Samples at each end of the polarizations that the caller discards from the strain.
+        delay: The longest timing delay, in seconds, by which the projection reads the polarizations away from a
+            sample's own time, the detector's distance from the geocentre left out.
 
     Returns:
         Each detector's strain at the full rate, or ``None`` if every reduced rate would leave out more than
@@ -788,7 +798,8 @@ def _project_at_reduced_rate(
         spectrum = np.fft.rfft(data, n_low * factor)
         kept = spectrum[:, : n_low // 2].copy()  # the reduced rate's Nyquist bin is cut too
         spectrum[:, : n_low // 2] = 0.0
-        reach = math.ceil(edge_padding(rate, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) * factor)
+        # A kernel and the Earth's radius for the delays, and once more for the finite arms.
+        reach = math.ceil(2 * edge_padding(rate, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) * factor + delay * fs)
         inner = slice(max(margin - reach, 0), n - max(margin - reach, 0))
         cut = np.fft.irfft(spectrum, n_low * factor)[:, inner]
         if not np.max(np.abs(cut)) <= REDUCED_RATE_TOLERANCE * peak:
@@ -800,7 +811,11 @@ def _project_at_reduced_rate(
             SamplingGrid(grid.epoch, rate),
             True,  # the margin, and so the length, differs from one signal to the next
         )
-        return {name: _interpolated(series, factor) for name, series in projected.items()}
+        # A delay of seconds moves the signal past an end of the array, so its tapers no longer end the strain.
+        return {
+            name: _interpolated(_taper_ends(series, _WINDOW_TAPER_SECONDS), factor)
+            for name, series in projected.items()
+        }
     return None
 
 
