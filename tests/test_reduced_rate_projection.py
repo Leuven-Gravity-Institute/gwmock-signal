@@ -1,0 +1,286 @@
+"""Blocks with nothing near the Nyquist frequency are projected at a reduced sampling rate.
+
+The reference is the same block projected at the full rate, which every block was before: the reduced rates are
+switched off for it.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from gwmock_signal import simulator as module
+from gwmock_signal.projection.effects import ProjectionEffects
+from gwmock_signal.projection.network import _project
+from gwmock_signal.sampling_grid import SamplingGrid
+from gwmock_signal.simulator import CBCSimulator, _WindowPieces
+from gwmock_signal.timeseries import TimeSeries
+from gwmock_signal.waveform.backends.lal import LALSimulationBackend
+
+pytestmark = pytest.mark.requires_lalsuite
+
+#: The solar-system tables' expansion steps at 3600 s into every 7200 s of GPS time; this coalescence is at 3200 s.
+_TC = 1_400_000_000.0
+_STEP = _TC + 400.0
+_SKY = {"right_ascension": 1.2, "declination": -0.4, "polarization_angle": 0.7}
+_MULTIBANDING_OFF = {"PhenomXPHMThresholdMband": 0.0, "PhenomXHMThresholdMband": 0.0}
+_LIGHT = {
+    **_SKY,
+    "detector_frame_mass_1": 2.456,
+    "detector_frame_mass_2": 2.449,
+    "spin_1x": 0.3,
+    "spin_2z": 0.1,
+    "distance": 2800.0,
+    "inclination": 0.5,
+    "coa_time": _TC,
+    "waveform_arguments": _MULTIBANDING_OFF,
+}
+_HEAVY = {**_LIGHT, "detector_frame_mass_1": 30.0, "detector_frame_mass_2": 24.0}
+_TIDAL = {
+    **_SKY,
+    "detector_frame_mass_1": 9.0,
+    "detector_frame_mass_2": 8.0,
+    "lambda_1": 400.0,
+    "lambda_2": 500.0,
+    "distance": 20000.0,
+    "inclination": 0.5,
+    "coa_time": _TC,
+}
+
+
+def _simulator(model: str, projection_backend: str) -> CBCSimulator:
+    if projection_backend == "jax":
+        pytest.importorskip("jax")
+    return CBCSimulator(model, waveform_backend=LALSimulationBackend(f_ref=2.0), projection_backend=projection_backend)
+
+
+@pytest.fixture
+def rates(monkeypatch) -> list[float]:
+    """The sampling rate of each projection made, in order."""
+    made: list[float] = []
+
+    def record(polarizations, *args, **kwargs):
+        made.append(float(polarizations["plus"].sample_rate))
+        return _project(polarizations, *args, **kwargs)
+
+    monkeypatch.setattr(module, "_project", record)
+    return made
+
+
+def _at_the_full_rate(monkeypatch, run):
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_REDUCED_RATES_HZ", ())
+        return run()
+
+
+def _worst_block(reduced: np.ndarray, full: np.ndarray, block: int) -> float:
+    """The largest difference of any block, relative to that block's peak."""
+    assert reduced.shape == full.shape
+    return max(
+        np.max(np.abs(reduced[i : i + block] - full[i : i + block])) / np.max(np.abs(full[i : i + block]))
+        for i in range(0, full.size, block)
+    )
+
+
+@pytest.mark.parametrize(
+    ("hours_before", "bound"), [(1.0, 2e-8), (None, 1e-6)], ids=["smooth-delay", "step-of-the-solar-system-tables"]
+)
+def test_a_window_of_a_long_signal_matches_the_full_rate(monkeypatch, rates, hours_before, bound):
+    """128 s of a light IMRPhenomXPHM binary from 2.5 Hz at 8192 Hz, every effect on, projected at 256 Hz.
+
+    Across a step of the solar-system tables, up to 5e-8 s of delay, the reduced rate rounds the step off.
+    """
+    fs = 8192.0
+    middle = _TC - 3600.0 * hours_before if hours_before else _STEP - 7200.0
+    simulator = _simulator("IMRPhenomXPHM", "jax")
+
+    def run():
+        return simulator.simulate(
+            _LIGHT, ["E1"], sampling_frequency=fs, minimum_frequency=2.5, window=(middle - 64.0, middle + 64.0)
+        )["E1"]
+
+    reduced = run()
+    assert rates == [256.0]
+    full = _at_the_full_rate(monkeypatch, run)
+    assert rates == [256.0, fs]
+    assert float(reduced.t0) == float(full.t0)
+    assert _worst_block(np.asarray(reduced.data), np.asarray(full.data), full.n_samples) < bound
+
+
+@pytest.mark.slow
+def test_a_whole_tidal_signal_matches_the_full_rate(monkeypatch, rates):
+    """A whole IMRPhenomXP_NRTidalv3 signal from 2.5 Hz at 8192 Hz, every effect on, block by block."""
+    fs = 8192.0
+    simulator = _simulator("IMRPhenomXP_NRTidalv3", "jax")
+
+    def run():
+        return simulator.simulate(_TIDAL, ["E1"], sampling_frequency=fs, minimum_frequency=2.5)["E1"]
+
+    reduced = run()
+    made = list(rates)
+    full = _at_the_full_rate(monkeypatch, run)
+    assert made.count(256.0) + made.count(1024.0) > 4
+    assert made.count(fs) <= 3  # where the conditioning starts the signal, and the merger
+    assert float(reduced.t0) == float(full.t0)
+    block = module.MAX_PROJECTION_BLOCK_SAMPLES
+    assert _worst_block(np.asarray(reduced.data), np.asarray(full.data), block) < 2e-8
+
+
+@pytest.mark.parametrize("projection_backend", ["numpy", "jax"])
+def test_a_block_with_content_above_the_reduced_rate_is_projected_as_before(monkeypatch, rates, projection_backend):
+    """The blocks a reduced rate would not carry are bit for bit those of the full rate; the others are not projected at it.
+
+    A 30 + 24 binary from 8 Hz at 1024 Hz in 16 s blocks: the merger is above the 128 Hz that a rate of 256 Hz carries.
+    The buffer rings from its cut at this low Nyquist frequency, 5e-4 to 2e-3 of the inspiral's blocks above 128 Hz, so
+    the tolerance is raised for some blocks to pass it.
+    """
+    fs, block, tolerance = 1024.0, 2**14, 3e-3
+    monkeypatch.setattr(module, "MAX_PROJECTION_BLOCK_SAMPLES", block)
+    monkeypatch.setattr(module, "REDUCED_RATE_TOLERANCE", tolerance)
+    simulator = _simulator("IMRPhenomXPHM", projection_backend)
+    grid = SamplingGrid(_TC - 128.0 + 0.3 / fs, fs)
+
+    def run():
+        strain = simulator.simulate(
+            _HEAVY, ["H1", "L1"], sampling_frequency=fs, minimum_frequency=8.0, output_grid=grid
+        )
+        return np.stack([np.asarray(strain[name].data) for name in ("H1", "L1")])
+
+    mixed = run()
+    made = list(rates)
+    full = _at_the_full_rate(monkeypatch, run)
+    assert set(made) == {256.0, fs}
+    for i, rate in enumerate(made):
+        here = slice(i * block, (i + 1) * block)
+        if rate == fs:
+            np.testing.assert_array_equal(mixed[:, here], full[:, here])
+        else:
+            assert np.max(np.abs(mixed[:, here] - full[:, here])) < 2 * tolerance * np.max(np.abs(full[:, here]))
+
+
+def test_the_tolerance_decides_which_rate_a_block_gets(rates):
+    """A tone just above a rate's Nyquist frequency is refused at that rate once it is over the tolerance."""
+    fs, seconds, margin = 8192.0, 64, 3 * 8192
+    t = np.arange(round(seconds * fs)) / fs
+    taper = np.minimum(1.0, np.minimum(t, seconds - t) / 2.0)
+    taper = 0.5 - 0.5 * np.cos(np.pi * taper)
+    quiet = TimeSeries(np.zeros(t.size), t0=_TC, sample_rate=fs)
+
+    def rate_for(frequency: float, amplitude: float) -> float:
+        rates.clear()
+        plus = np.sin(2 * np.pi * 10.0 * t) + amplitude * np.sin(2 * np.pi * frequency * t)
+
+        def project(plus, cross, grid, _):
+            rates.append(float(plus.sample_rate))
+            assert grid.sampling_frequency == plus.sample_rate
+            return {"plus": plus, "cross": cross}
+
+        result = module._project_at_reduced_rate(
+            TimeSeries(plus * taper, t0=_TC, sample_rate=fs),
+            quiet,
+            project=project,
+            grid=SamplingGrid(_TC, fs),
+            margin=margin,
+        )
+        if result is None:
+            return fs
+        back = np.asarray(result["plus"].data)[margin : t.size - margin]
+        assert np.max(np.abs(back - plus[margin : t.size - margin])) < 3e-8
+        return rates[0]
+
+    tolerance = module.REDUCED_RATE_TOLERANCE
+    assert rate_for(60.0, 0.5) == 256.0
+    assert rate_for(150.0, 0.3 * tolerance) == 256.0
+    assert rate_for(150.0, 3.0 * tolerance) == 1024.0
+    assert rate_for(600.0, 3.0 * tolerance) == fs
+
+
+@pytest.mark.parametrize("fs", [256.0, 1000.0, 1536.5])
+def test_a_rate_the_reduced_ones_do_not_divide_is_left_as_it_is(rates, fs):
+    """No block lattice of a reduced rate lies on such a grid, so the full rate is used."""
+    zeros = TimeSeries(np.zeros(4096), t0=_TC, sample_rate=fs)
+    assert (
+        module._project_at_reduced_rate(zeros, zeros, project=_project, grid=SamplingGrid(_TC, fs), margin=500) is None
+    )
+    assert rates == []
+
+
+@pytest.mark.parametrize("case", ["one-call", "blocks", "no-earth-rotation"])
+def test_the_strain_starts_where_the_query_says(monkeypatch, case):
+    """strain_start_duration is the start of the strain simulate returns, whichever way it is projected."""
+    fs, f_min = 1024.0, 8.0
+    if case != "one-call":
+        monkeypatch.setattr(module, "MAX_PROJECTION_BLOCK_SAMPLES", 2**15)
+    rotation = case != "no-earth-rotation"
+    simulator = _simulator("IMRPhenomXPHM", "numpy")
+    strain = simulator.simulate(
+        _HEAVY,
+        ["H1"],
+        sampling_frequency=fs,
+        minimum_frequency=f_min,
+        effects=ProjectionEffects() if rotation else ProjectionEffects.long_wavelength(),
+    )["H1"]
+    lead = simulator.strain_start_duration(_HEAVY, fs, f_min, earth_rotation=rotation)
+    assert _TC - lead == pytest.approx(float(strain.t0), abs=2.0 / fs)
+    buffer = simulator.pre_coalescence_duration(_HEAVY, fs, f_min)
+    if case == "blocks":
+        assert lead < buffer - 10.0
+    else:
+        assert lead == buffer
+
+
+def test_the_start_of_the_strain_is_unknown_when_the_backend_cannot_say(monkeypatch):
+    """An unknown buffer start stays unknown."""
+    simulator = _simulator("IMRPhenomXPHM", "numpy")
+    monkeypatch.setattr(simulator._waveform_factory, "pre_coalescence_duration", lambda *args, **kwargs: None)
+    assert simulator.strain_start_duration(_HEAVY, 1024.0, 8.0) is None
+
+
+def test_a_window_is_zero_before_the_content_of_the_signal(monkeypatch):
+    """A window in the padding before the content is not generated, and one across its start is zero up to it."""
+    fs, f_min = 1024.0, 8.0
+    simulator = _simulator("IMRPhenomXPHM", "numpy")
+    start = float(int(_TC - simulator._waveform_factory.signal_start_duration("IMRPhenomXPHM", fs, f_min, **{
+        key: value for key, value in _HEAVY.items() if key not in {*_SKY, "coa_time"}
+    })))  # fmt: skip
+    asked = []
+    generate = simulator.generate_window_polarizations
+    monkeypatch.setattr(
+        simulator, "generate_window_polarizations", lambda *args: asked.append(args[-1]) or generate(*args)
+    )
+
+    def window(begin, end):
+        kwargs = {"sampling_frequency": fs, "minimum_frequency": f_min, "window": (begin, end)}
+        return np.asarray(simulator.simulate(_HEAVY, ["H1"], **kwargs)["H1"].data)
+
+    before = window(start - 30.0, start - 20.0)
+    assert before.size == round(10.0 * fs)
+    assert not before.any()
+    assert asked == []
+    across = window(start - 10.0, start + 6.0)
+    assert across.size == round(16.0 * fs)
+    assert not across[: round(9.0 * fs)].any()
+    assert np.all(np.abs(across[round(12.0 * fs) :]).reshape(4, -1).max(axis=1) > 0.0)
+    assert len(asked) == 1
+
+
+def test_window_pieces_are_cut_from_one_stretch_up_to_its_limit(monkeypatch):
+    """Overlapping pieces come from one generated stretch, and a new one is generated where it ends."""
+    monkeypatch.setattr(module, "MAX_WINDOW_PIECE_SAMPLES", 250)
+    fs = 8.0
+    asked = []
+
+    def generate(window):
+        asked.append(window)
+        t = window[0] + np.arange(round((window[1] - window[0]) * fs)) / fs
+        return TimeSeries(t, t0=window[0], sample_rate=fs), TimeSeries(-t, t0=window[0], sample_rate=fs)
+
+    pieces = _WindowPieces(generate, fs)
+    n, step = 100, 80
+    for k in range(5):
+        start = 1000.0 + k * step / fs
+        plus, cross = pieces(start, n, (5 - k) * step + 20)
+        np.testing.assert_array_equal(np.asarray(plus.data), start + np.arange(n) / fs)
+        np.testing.assert_array_equal(np.asarray(cross.data), -np.asarray(plus.data))
+        assert float(plus.t0) == start
+    assert [round((b - a) * fs) for a, b in asked] == [250, 250, 100]

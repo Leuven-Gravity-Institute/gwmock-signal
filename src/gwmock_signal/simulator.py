@@ -28,6 +28,7 @@ import numpy as np
 from gwmock_signal.injection.core import _inject
 from gwmock_signal.multichannel.stack import DetectorStrainStack
 from gwmock_signal.projection.effects import ProjectionEffects
+from gwmock_signal.projection.finite_arm import _fast_length
 from gwmock_signal.projection.network import (
     MAX_LINEAR_SIDEREAL_SPAN_SECONDS,
     _project,
@@ -267,17 +268,18 @@ class TransientSimulator(GWSimulator):
         raise NotImplementedError(f"{type(self).__name__} does not generate time windows")
 
     def _content_start(
-        self, params: Mapping[str, Any], sampling_frequency: float, minimum_frequency: float, hp: TimeSeries
-    ) -> float:
-        """GPS time the content of the polarizations *hp* begins; the buffer's start unless a subclass knows better."""
+        self, params: Mapping[str, Any], sampling_frequency: float, minimum_frequency: float
+    ) -> float | None:
+        """GPS time the content of the polarizations begins; ``None``, their buffer's start, unless a subclass knows better."""
         del params, sampling_frequency, minimum_frequency
-        return float(hp.t0)
+        return None
 
     def _project_in_blocks(  # noqa: PLR0913 - the projection's settings, named at its two call sites
         self,
         *,
         span: tuple[float, float],
-        piece: Callable[[float, int], tuple[TimeSeries, TimeSeries]],
+        content_start: float | None,
+        piece: Callable[[float, int, int], tuple[TimeSeries, TimeSeries]],
         lattice: float,
         sampling_frequency: float,
         detector_names: Sequence[str | CustomDetector],
@@ -294,8 +296,12 @@ class TransientSimulator(GWSimulator):
         whole tapered signal is and the taper never reaches the samples the block keeps. A block is no longer
         than *span*, nor than lets its piece fit the rotating projection's
         :data:`~gwmock_signal.projection.network.MAX_LINEAR_SIDEREAL_SPAN_SECONDS`. Every piece of one call has
-        the same length, so a compiled device kernel serves them all. ``piece(start, n)`` returns the
-        polarizations' ``n`` samples from GPS ``start``.
+        the same length, so a compiled device kernel serves them all. ``piece(start, n, n_left)`` returns the
+        polarizations' ``n`` samples from GPS ``start``, of the ``n_left`` that this and the later pieces read.
+
+        The strain before *content_start*, where the polarizations' content begins, is zero: what the buffer holds
+        there is padding. The blocks start at that time, less the projection's padding. A block whose content allows
+        it is projected at a reduced sampling rate (:func:`_project_at_reduced_rate`).
 
         The blocks lie on the lattice through *lattice* (the output grid's epoch, else the signal's), and the
         result is their samples from the lattice point at or before ``span[0]`` to the one at or after
@@ -320,13 +326,17 @@ class TransientSimulator(GWSimulator):
                 f"{MAX_LINEAR_SIDEREAL_SPAN_SECONDS:.0f} s"
             )
         grid = output_grid if output_grid is not None else SamplingGrid(lattice, fs)
-        blocks: dict[str, list[np.ndarray]] = {}
-        for start_index in range(first, last, block):
-            start = lattice + start_index / fs
-            hp, hc = piece(start - margin / fs, block + 2 * margin)
-            hp, hc = _taper_ends(hp, _WINDOW_TAPER_SECONDS), _taper_ends(hc, _WINDOW_TAPER_SECONDS)
-            projected = _project(
-                {"plus": hp, "cross": hc},
+        begin = first
+        if content_start is not None:
+            begin = min(max(first, math.floor((content_start - lattice) * fs + 1e-9) - edge), last)
+        names = [name if isinstance(name, str) else name.name for name in detector_names]
+        blocks: dict[str, list[np.ndarray]] = {name: [np.zeros(begin - first)] for name in names}
+
+        def project(
+            plus: TimeSeries, cross: TimeSeries, grid: SamplingGrid, fixed_lengths: bool
+        ) -> dict[str, TimeSeries]:
+            return _project(
+                {"plus": plus, "cross": cross},
                 detector_names,
                 right_ascension=params["right_ascension"],
                 declination=params["declination"],
@@ -339,11 +349,21 @@ class TransientSimulator(GWSimulator):
                 ephemeris=self.ephemeris,
                 reference_time=self.timing_reference(params),
                 output_grid=grid,
-                fixed_lengths=self.fixed_device_lengths,
+                fixed_lengths=fixed_lengths,
             )
+
+        starts = range(begin, last, block)
+        for number, start_index in enumerate(starts):
+            start = lattice + start_index / fs
+            n_left = (len(starts) - number) * block + 2 * margin
+            hp, hc = piece(start - margin / fs, block + 2 * margin, n_left)
+            hp, hc = _taper_ends(hp, _WINDOW_TAPER_SECONDS), _taper_ends(hc, _WINDOW_TAPER_SECONDS)
+            projected = _project_at_reduced_rate(hp, hc, project=project, grid=grid, margin=margin)
+            if projected is None:
+                projected = project(hp, hc, grid, self.fixed_device_lengths)
             for name, series in projected.items():
                 offset = round((start - float(series.t0)) * fs)
-                blocks.setdefault(name, []).append(np.asarray(series.data)[offset : offset + block])
+                blocks[name].append(np.asarray(series.data)[offset : offset + block])
         return {
             name: TimeSeries(np.concatenate(parts)[: last - first], t0=lattice + first / fs, sample_rate=fs, name=name)
             for name, parts in blocks.items()
@@ -491,7 +511,8 @@ class TransientSimulator(GWSimulator):
                 generate whole (:meth:`generate_window_polarizations`, :meth:`CBCSimulator.needs_window`):
                 the polarizations are generated for the window and the projection's margins only, projected
                 with the solar-system delays absorbed at :meth:`timing_reference` as for the whole signal,
-                in blocks of at most :data:`MAX_PROJECTION_BLOCK_SAMPLES`. The strain returned runs from the sample
+                in blocks of at most :data:`MAX_PROJECTION_BLOCK_SAMPLES`, and are zero before the signal's
+                content begins. The strain returned runs from the sample
                 at or before the window's start to the one at or after its end, on ``output_grid`` when that
                 is given and on the lattice through the window's start otherwise. ``None``, the default,
                 generates and returns the whole signal.
@@ -511,6 +532,10 @@ class TransientSimulator(GWSimulator):
             to the buffer's end: the padding before the content is not projected, so the returned strain
             starts later than the polarizations' buffer and can be much shorter. A shorter buffer, or any
             buffer with ``earth_rotation`` off, is projected in one call.
+
+            A block, of a whole signal or of a window, with no content near the Nyquist frequency is projected at a
+            reduced sampling rate and interpolated back, when what that rate cannot carry is below
+            :data:`REDUCED_RATE_TOLERANCE` of the block's peak.
 
         Note:
             Which implementation projects is read from :attr:`projection_backend`, not taken
@@ -562,9 +587,12 @@ class TransientSimulator(GWSimulator):
                     sampling_frequency
                 )
                 end = float(hp.t0) + hp.n_samples / float(hp.sample_rate)
+                content_start = self._content_start(params, sampling_frequency, minimum_frequency)
+                content_start = float(hp.t0) if content_start is None else max(float(hp.t0), content_start)
                 projected = self._project_in_blocks(
-                    span=(self._content_start(params, sampling_frequency, minimum_frequency, hp) - edge, end + edge),
-                    piece=lambda start, n: (_slice(hp, start, n), _slice(hc, start, n)),
+                    span=(content_start - edge, end + edge),
+                    content_start=None,  # the span starts there
+                    piece=lambda start, n, _: (_slice(hp, start, n), _slice(hc, start, n)),
                     lattice=output_grid.epoch if output_grid is not None else float(hp.t0),
                     sampling_frequency=sampling_frequency,
                     **project,
@@ -590,8 +618,12 @@ class TransientSimulator(GWSimulator):
         else:
             projected = self._project_in_blocks(
                 span=(float(window[0]), float(window[1])),
-                piece=lambda start, n: self.generate_window_polarizations(
-                    params, sampling_frequency, minimum_frequency, (start, start + n / float(sampling_frequency))
+                content_start=self._content_start(params, sampling_frequency, minimum_frequency),
+                piece=_WindowPieces(
+                    lambda window: self.generate_window_polarizations(
+                        params, sampling_frequency, minimum_frequency, window
+                    ),
+                    sampling_frequency,
                 ),
                 lattice=output_grid.epoch if output_grid is not None else float(window[0]),
                 sampling_frequency=sampling_frequency,
@@ -689,6 +721,118 @@ def _slice(series: TimeSeries, start: float, n: int) -> TimeSeries:
 #: blocks (:meth:`TransientSimulator.simulate`). With every effect on, the device projection holds about
 #: 0.3 kB a sample on a CPU and 1.3 kB on an accelerator, so a block costs up to about 3 GB; at 8192 Hz it is 256 s.
 MAX_PROJECTION_BLOCK_SAMPLES = 2**21
+
+
+#: The most samples of a window whose polarizations are generated in one call and kept while its blocks are
+#: projected: 2048 s at 8192 Hz, 0.3 GB. A call costs a light binary's window seconds whatever its length, since
+#: the margins its frequency resolution needs are longer than a block.
+MAX_WINDOW_PIECE_SAMPLES = 2**24
+
+
+#: The sampling rates a block is projected at when its content allows it, tried in this order, in Hz. Only those
+#: that divide the signal's own rate are used. At 256 Hz a block already costs less to project than to transform, so
+#: a lower rate would gain nothing. The projection's margins hold its kernel at each.
+_REDUCED_RATES_HZ = (256.0, 1024.0)
+
+
+#: The largest sample of the polarizations' content above a reduced rate's Nyquist frequency, relative to the
+#: block's peak, for which a block is projected at that rate. The strain then differs from the full-rate projection by
+#: about as much, except where the solar-system tables' expansion steps between entries (up to 5e-8 s of
+#: delay, :mod:`~gwmock_signal.projection.solar_system`): the reduced rate rounds the step off.
+REDUCED_RATE_TOLERANCE = 1e-8
+
+
+def _project_at_reduced_rate(
+    hp: TimeSeries,
+    hc: TimeSeries,
+    *,
+    project: Callable[[TimeSeries, TimeSeries, SamplingGrid, bool], dict[str, TimeSeries]],
+    grid: SamplingGrid,
+    margin: int,
+) -> dict[str, TimeSeries] | None:
+    """Project polarizations that fall to zero at both ends at the lowest of :data:`_REDUCED_RATES_HZ` that carries them.
+
+    Hours before its merger a light binary holds nothing above a few tens of hertz, and the projection costs the
+    same for every sample. Being zero at both ends, the polarizations are reduced exactly by cutting their
+    spectrum at the reduced rate's Nyquist frequency, projected onto every ``n``-th point of *grid*, and interpolated
+    back onto *grid* by extending the strain's spectrum with zeros.
+
+    What is cut is transformed back and compared with the peak, ``margin`` samples in from the ends less what the
+    projection's kernel reads beyond them: the tapers nearer the ends have a wider spectrum and are discarded.
+
+    Args:
+        hp: Plus polarization.
+        hc: Cross polarization, on the same samples.
+        project: Projects ``(plus, cross, grid, fixed_lengths)``.
+        grid: The lattice of the strain, at the polarizations' rate.
+        margin: Samples at each end of the polarizations that the caller discards from the strain.
+
+    Returns:
+        Each detector's strain at the full rate, or ``None`` if every reduced rate would leave out more than
+        :data:`REDUCED_RATE_TOLERANCE` of the block's peak.
+    """
+    fs = float(hp.sample_rate)
+    data = np.stack([np.asarray(hp.data, dtype=float), np.asarray(hc.data, dtype=float)])
+    n = data.shape[1]
+    peak = np.max(np.abs(data))
+    for rate in _REDUCED_RATES_HZ:
+        if rate >= fs or fs % rate:
+            continue
+        factor = round(fs / rate)
+        n_low = 2 * _fast_length(math.ceil(n / (2 * factor)))
+        spectrum = np.fft.rfft(data, n_low * factor)
+        kept = spectrum[:, : n_low // 2].copy()  # the reduced rate's Nyquist bin is cut too
+        spectrum[:, : n_low // 2] = 0.0
+        reach = math.ceil(edge_padding(rate, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) * factor)
+        inner = slice(max(margin - reach, 0), n - max(margin - reach, 0))
+        cut = np.fft.irfft(spectrum, n_low * factor)[:, inner]
+        if not np.max(np.abs(cut)) <= REDUCED_RATE_TOLERANCE * peak:
+            continue
+        low = np.fft.irfft(kept, n_low) / factor
+        projected = project(
+            TimeSeries(low[0], t0=float(hp.t0), sample_rate=rate),
+            TimeSeries(low[1], t0=float(hc.t0), sample_rate=rate),
+            SamplingGrid(grid.epoch, rate),
+            True,  # the margin, and so the length, differs from one signal to the next
+        )
+        return {name: _interpolated(series, factor) for name, series in projected.items()}
+    return None
+
+
+def _interpolated(series: TimeSeries, factor: int) -> TimeSeries:
+    """Return *series*, which falls to zero at both ends, at *factor* times its rate, by extending its spectrum with zeros."""
+    data = np.asarray(series.data)
+    n = 2 * _fast_length(math.ceil(data.size / 2))
+    spectrum = np.fft.rfft(data, n)
+    spectrum[-1] /= 2.0  # the Nyquist bin of an even length stands for both signs of its frequency
+    fine = np.fft.irfft(spectrum, n * factor)[: data.size * factor] * factor
+    return TimeSeries(fine, t0=float(series.t0), sample_rate=float(series.sample_rate) * factor, name=series.name)
+
+
+class _WindowPieces:
+    """The pieces of a window's polarizations, cut from as few generated stretches as :data:`MAX_WINDOW_PIECE_SAMPLES` allows."""
+
+    def __init__(
+        self, generate: Callable[[tuple[float, float]], tuple[TimeSeries, TimeSeries]], sampling_frequency: float
+    ) -> None:
+        self._generate = generate
+        self._fs = float(sampling_frequency)
+        self._held: tuple[TimeSeries, TimeSeries] | None = None
+
+    def __call__(self, start: float, n: int, n_left: int) -> tuple[TimeSeries, TimeSeries]:
+        """Return *n* samples from GPS *start*, of the *n_left* that this and the later pieces read."""
+        if self._held is None or self._index(start) + n > self._held[0].n_samples:
+            length = max(min(n_left, MAX_WINDOW_PIECE_SAMPLES), n)
+            self._held = self._generate((start, start + length / self._fs))
+        first = self._index(start)
+        return tuple(  # type: ignore[return-value]
+            TimeSeries(np.asarray(series.data)[first : first + n], t0=start, sample_rate=self._fs)
+            for series in self._held
+        )
+
+    def _index(self, start: float) -> int:
+        """Return the sample of the held stretch at GPS *start*, a whole number of samples from its first."""
+        return round((start - float(self._held[0].t0)) * self._fs)  # type: ignore[index]
 
 
 #: Bound on the solar-system delay left once its value and rate at the reference time are absorbed, per
@@ -833,14 +977,50 @@ class CBCSimulator(TransientSimulator):
         return self._REQUIRED
 
     def _content_start(
-        self, params: Mapping[str, Any], sampling_frequency: float, minimum_frequency: float, hp: TimeSeries
-    ) -> float:
-        """GPS time the content of the polarizations *hp* begins, from the backend's plan; the buffer's start if unknown."""
+        self, params: Mapping[str, Any], sampling_frequency: float, minimum_frequency: float
+    ) -> float | None:
+        """GPS time the content of the polarizations begins, from the backend's plan; ``None`` if unknown."""
         lead = self._waveform_factory.signal_start_duration(
             self._waveform_model, sampling_frequency, minimum_frequency, **_waveform_parameters(params)
         )
-        start = float(hp.t0)
-        return start if lead is None else max(start, float(params["coa_time"]) - lead)
+        return None if lead is None else float(params["coa_time"]) - lead
+
+    def strain_start_duration(
+        self,
+        params: Mapping[str, Any],
+        sampling_frequency: float,
+        minimum_frequency: float,
+        *,
+        earth_rotation: bool = True,
+    ) -> float | None:
+        """Return how long before ``coa_time`` the strain :meth:`simulate` returns starts, in seconds.
+
+        :meth:`pre_coalescence_duration` is where the polarizations' buffer starts, which is rounded up to its sample
+        count. A signal projected in blocks, whole or in windows, starts where its content begins, which can be much later:
+        a caller that assigns events to segments by this time does not give a segment an event with no strain in it.
+        For a signal projected in one call, or with *earth_rotation* off, the two are the same.
+
+        Args:
+            params: Source parameters, as :meth:`generate_polarizations` takes them.
+            sampling_frequency: Sample rate in Hz.
+            minimum_frequency: Low-frequency cutoff in Hz.
+            earth_rotation: Whether the signal is projected with Earth rotation, as ``effects`` on :meth:`simulate`.
+
+        Returns:
+            Seconds between the returned strain's first sample and coalescence, to within two samples, including the
+            projection's padding; or ``None`` when the backend cannot say, as for :meth:`pre_coalescence_duration`.
+        """
+        arguments = (self._waveform_model, sampling_frequency, minimum_frequency)
+        waveform = _waveform_parameters(params)
+        pre = self._waveform_factory.pre_coalescence_duration(*arguments, **waveform)
+        if pre is None:
+            return None
+        if earth_rotation:
+            post = self._waveform_factory.post_coalescence_duration(*arguments, **waveform)
+            if post is not None and round((pre + post) * sampling_frequency) > MAX_PROJECTION_BLOCK_SAMPLES:
+                content = self._waveform_factory.signal_start_duration(*arguments, **waveform)
+                pre = pre if content is None else min(content, pre)
+        return _projected_duration(pre, sampling_frequency)
 
     def pre_coalescence_duration(
         self,
