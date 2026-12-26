@@ -1044,8 +1044,8 @@ class CBCSimulator(TransientSimulator):
             Seconds between the returned strain's first sample and coalescence, to within two samples, including the
             projection's padding and, days before coalescence, the seconds by which the solar-system delay can bring
             the content forward; or ``None`` when the backend cannot say, as for :meth:`pre_coalescence_duration`.
-            Where it cannot say how long the buffer is after coalescence, and that decides whether the signal is
-            projected in blocks, the buffer's start, which is never later.
+            Also ``None`` where it cannot say how long the buffer is after coalescence and the answer depends on it;
+            :meth:`pre_coalescence_duration` is then the one to go by, as no content lies before the buffer.
         """
         params = _with_mode_array_read(params)
         arguments = (self._waveform_model, sampling_frequency, minimum_frequency)
@@ -1055,10 +1055,14 @@ class CBCSimulator(TransientSimulator):
             return None
         if earth_rotation:
             post = self._waveform_factory.post_coalescence_duration(*arguments, **waveform)
-            if round((pre + (post or 0.0)) * sampling_frequency) > MAX_PROJECTION_BLOCK_SAMPLES:
+            in_blocks = round((pre + (post or 0.0)) * sampling_frequency) > MAX_PROJECTION_BLOCK_SAMPLES
+            if in_blocks or post is None:
                 content = self._waveform_factory.signal_start_duration(*arguments, **waveform)
-                pre = pre if content is None else min(content, pre)
-                pre += self._solar_residual(params, float(params["coa_time"]) - pre)
+                start = pre if content is None else min(content, pre)
+                start += self._solar_residual(params, float(params["coa_time"]) - start)
+                if not in_blocks and abs(start - pre) * sampling_frequency > 1.0:
+                    return None
+                pre = start
         return _projected_duration(pre, sampling_frequency)
 
     def pre_coalescence_duration(

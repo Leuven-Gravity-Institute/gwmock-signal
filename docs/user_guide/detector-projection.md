@@ -376,7 +376,9 @@ for IMRPhenomNSBH). Skipping it halves the projection of
 a median binary neutron star from 2.5 Hz (8466 s of a 16,384 s buffer).
 `CBCSimulator.strain_start_duration` gives the seconds before coalescence at which
 the returned strain starts, for a caller that assigns events to segments;
-`pre_coalescence_duration` gives where the buffer starts.
+`pre_coalescence_duration` gives where the buffer starts. The first is `None` when a
+backend cannot say how long the buffer is and the answer depends on it; go by the
+second then, as no content lies before the buffer.
 
 Block-wise and one-call projection agree to $4 \times 10^{-6}$ of the
 detector's peak where both run (30 + 24 $M_\odot$ from 8 Hz at 1024 Hz in 16 s

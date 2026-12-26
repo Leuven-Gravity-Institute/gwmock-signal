@@ -503,6 +503,19 @@ def test_the_start_of_the_strain_when_the_end_of_the_buffer_is_unknown(monkeypat
     assert simulator.strain_start_duration(_LIGHT, 1024.0, 8.0) == known
 
 
+def test_the_start_of_the_strain_is_unknown_when_the_unknown_end_decides_it(monkeypatch):
+    """The part before coalescence fits one projection call; whether the whole buffer does, nobody says."""
+    fs, f_min = 1024.0, 8.0
+    simulator = _simulator("IMRPhenomXPHM", "numpy")
+    buffer = simulator.pre_coalescence_duration(_HEAVY, fs, f_min)
+    monkeypatch.setattr(simulator._waveform_factory, "post_coalescence_duration", lambda *args, **kwargs: None)
+    assert simulator.strain_start_duration(_HEAVY, fs, f_min) is None
+    # Where the end makes no difference, the start is known: with no rotation, or content from the buffer's start.
+    assert simulator.strain_start_duration(_HEAVY, fs, f_min, earth_rotation=False) == buffer
+    monkeypatch.setattr(simulator._waveform_factory, "signal_start_duration", lambda *args, **kwargs: None)
+    assert simulator.strain_start_duration(_HEAVY, fs, f_min) == pytest.approx(buffer, abs=1.0 / fs)
+
+
 def test_window_pieces_are_cut_from_one_stretch_up_to_its_limit(monkeypatch):
     """Overlapping pieces come from one generated stretch, and a new one is generated where it ends."""
     monkeypatch.setattr(module, "MAX_WINDOW_PIECE_SAMPLES", 250)
