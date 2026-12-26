@@ -441,6 +441,68 @@ def test_a_window_is_zero_before_the_content_of_the_signal(monkeypatch):
     assert len(asked) == 1
 
 
+class _SetsInDaysBefore(CBCSimulator):
+    """A 10 Hz tone that sets in twelve days before the coalescence."""
+
+    onset, told = _TC - 12 * 86_400.0, True
+
+    def _content_start(self, params, sampling_frequency, minimum_frequency):
+        return self.onset if self.told else None
+
+    def generate_window_polarizations(self, params, sampling_frequency, minimum_frequency, window):
+        t = window[0] - self.onset + np.arange(round((window[1] - window[0]) * sampling_frequency)) / sampling_frequency
+        plus = np.sin(2 * np.pi * 10.0 * t) * np.sin(np.pi / 2 * np.clip(t, 0.0, 1.0)) ** 2
+        return tuple(TimeSeries(data, t0=window[0], sample_rate=sampling_frequency) for data in (plus, 0.0 * plus))
+
+
+def test_what_the_solar_system_delay_brings_forward_is_not_cut():
+    """The strain can set in seconds before the polarizations do: for one of two opposite directions, it does."""
+    fs, early = 1024.0, []
+    simulator = _SetsInDaysBefore("IMRPhenomXPHM", waveform_backend=LALSimulationBackend(f_ref=2.0))
+    window = (simulator.onset - 24.0, simulator.onset + 8.0)
+    for sky in ({}, {"right_ascension": _SKY["right_ascension"] + np.pi, "declination": -_SKY["declination"]}):
+        strains = []
+        for simulator.told in (True, False):
+            strain = simulator.simulate(
+                {**_LIGHT, **sky}, ["E1"], sampling_frequency=fs, minimum_frequency=2.5, window=window
+            )
+            strains.append(np.asarray(strain["E1"].data))
+        peak = np.max(np.abs(strains[1]))
+        assert peak > 0.1
+        assert np.max(np.abs(strains[0] - strains[1])) < 4 * module.REDUCED_RATE_TOLERANCE * peak
+        early.append(np.max(np.abs(strains[1][: round(22.0 * fs)])) > 0.1 * peak)
+    assert sorted(early) == [False, True]
+
+
+def test_the_start_of_the_strain_allows_for_the_solar_system_delay(monkeypatch):
+    """The query and the strain agree, seconds before the content of a signal that began twelve days ago."""
+    simulator = _simulator("IMRPhenomXPHM", "numpy")
+    days = 12 * 86_400.0
+    for name in ("pre_coalescence_duration", "signal_start_duration"):
+        monkeypatch.setattr(simulator._waveform_factory, name, lambda *args, **kwargs: days)
+    assert 10.0 < simulator.strain_start_duration(_LIGHT, 1024.0, 2.5) - days < 12.0
+
+
+def test_the_start_of_the_strain_reads_a_one_shot_mode_array_once():
+    """As simulate does; read by the first of its queries only, it would describe another waveform."""
+    modes = [(3, 3), (3, -3)]
+    simulator = _simulator("IMRPhenomXPHM", "numpy")
+    given, once = (
+        {**_LIGHT, "waveform_arguments": {**_MULTIBANDING_OFF, "ModeArray": array}} for array in (modes, iter(modes))
+    )
+    assert simulator.strain_start_duration(once, 1024.0, 8.0) == simulator.strain_start_duration(given, 1024.0, 8.0)
+
+
+def test_the_start_of_the_strain_when_the_end_of_the_buffer_is_unknown(monkeypatch):
+    """The buffer before coalescence alone can be too long for one projection call."""
+    simulator = _simulator("IMRPhenomXPHM", "numpy")
+    known = simulator.strain_start_duration(_LIGHT, 1024.0, 8.0)
+    assert known < simulator.pre_coalescence_duration(_LIGHT, 1024.0, 8.0) - 10.0
+    monkeypatch.setattr(simulator._waveform_factory, "post_coalescence_duration", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "MAX_PROJECTION_BLOCK_SAMPLES", 2**17)
+    assert simulator.strain_start_duration(_LIGHT, 1024.0, 8.0) == known
+
+
 def test_window_pieces_are_cut_from_one_stretch_up_to_its_limit(monkeypatch):
     """Overlapping pieces come from one generated stretch, and a new one is generated where it ends."""
     monkeypatch.setattr(module, "MAX_WINDOW_PIECE_SAMPLES", 250)

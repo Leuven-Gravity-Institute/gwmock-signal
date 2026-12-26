@@ -300,7 +300,8 @@ class TransientSimulator(GWSimulator):
         polarizations' ``n`` samples from GPS ``start``, of the ``n_left`` that this and the later pieces read.
 
         The strain before *content_start*, where the polarizations' content begins, is zero: what the buffer holds
-        there is padding. The blocks start at that time, less the projection's padding. A block whose content allows
+        there is padding. The blocks start at that time, less the projection's padding and what the solar-system delay
+        can bring forward (:meth:`_solar_residual`). A block whose content allows
         it is projected at a reduced sampling rate (:func:`_project_at_reduced_rate`).
 
         The blocks lie on the lattice through *lattice* (the output grid's epoch, else the signal's), and the
@@ -330,7 +331,8 @@ class TransientSimulator(GWSimulator):
         grid = output_grid if output_grid is not None else SamplingGrid(lattice, fs)
         begin = first
         if content_start is not None:
-            begin = min(max(first, math.floor((content_start - lattice) * fs + 1e-9) - edge), last)
+            content = content_start - self._solar_residual(params, content_start)
+            begin = min(max(first, math.floor((content - lattice) * fs + 1e-9) - edge), last)
         names = [name if isinstance(name, str) else name.name for name in detector_names]
         blocks: dict[str, list[np.ndarray]] = {name: [np.zeros(begin - first)] for name in names}
 
@@ -384,12 +386,16 @@ class TransientSimulator(GWSimulator):
         arm terms at any rate this package runs at.
         """
         reference = self.timing_reference(params)
-        distance = max(abs(window[0] - reference), abs(window[1] - reference))
+        furthest = max(window, key=lambda time: abs(time - reference))
         return (
             _KERNEL_PADDING_SECONDS
             + edge_padding(sampling_frequency, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) / float(sampling_frequency)
-            + _SOLAR_RESIDUAL_PER_SECOND_SQUARED * distance**2
+            + self._solar_residual(params, furthest)
         )
+
+    def _solar_residual(self, params: Mapping[str, Any], time: float) -> float:
+        """The most seconds the solar-system delay at GPS *time* can differ from what :meth:`timing_reference` absorbs."""
+        return _SOLAR_RESIDUAL_PER_SECOND_SQUARED * (time - self.timing_reference(params)) ** 2
 
     def timing_reference(self, params: Mapping[str, Any]) -> float:
         """Return the GPS time at which this source's solar-system delay is absorbed.
@@ -585,7 +591,8 @@ class TransientSimulator(GWSimulator):
                 # Too long to project in one call within bounded memory: in blocks, each from its slice of the
                 # polarizations. The span is the projection's: from where the waveform's content begins (the
                 # buffer before it is padding to a transform length, more than half of a long buffer) to the
-                # buffer's end, and the projection's padding on both sides.
+                # buffer's end, and the projection's padding on both sides; and what the solar-system delay can
+                # bring the content forward.
                 hp, hc = as_timeseries(hp), as_timeseries(hc)
                 _check_polarization_pair(hp, hc)
                 edge = edge_padding(sampling_frequency, DEFAULT_SINC_TAPS, DEFAULT_KAISER_BETA) / float(
@@ -595,7 +602,7 @@ class TransientSimulator(GWSimulator):
                 content_start = self._content_start(params, sampling_frequency, minimum_frequency)
                 content_start = float(hp.t0) if content_start is None else max(float(hp.t0), content_start)
                 projected = self._project_in_blocks(
-                    span=(content_start - edge, end + edge),
+                    span=(content_start - self._solar_residual(params, content_start) - edge, end + edge),
                     content_start=None,  # the span starts there
                     piece=lambda start, n, _: (_slice(hp, start, n), _slice(hc, start, n)),
                     lattice=output_grid.epoch if output_grid is not None else float(hp.t0),
@@ -1035,8 +1042,12 @@ class CBCSimulator(TransientSimulator):
 
         Returns:
             Seconds between the returned strain's first sample and coalescence, to within two samples, including the
-            projection's padding; or ``None`` when the backend cannot say, as for :meth:`pre_coalescence_duration`.
+            projection's padding and, days before coalescence, the seconds by which the solar-system delay can bring
+            the content forward; or ``None`` when the backend cannot say, as for :meth:`pre_coalescence_duration`.
+            Where it cannot say how long the buffer is after coalescence, and that decides whether the signal is
+            projected in blocks, the buffer's start, which is never later.
         """
+        params = _with_mode_array_read(params)
         arguments = (self._waveform_model, sampling_frequency, minimum_frequency)
         waveform = _waveform_parameters(params)
         pre = self._waveform_factory.pre_coalescence_duration(*arguments, **waveform)
@@ -1044,9 +1055,10 @@ class CBCSimulator(TransientSimulator):
             return None
         if earth_rotation:
             post = self._waveform_factory.post_coalescence_duration(*arguments, **waveform)
-            if post is not None and round((pre + post) * sampling_frequency) > MAX_PROJECTION_BLOCK_SAMPLES:
+            if round((pre + (post or 0.0)) * sampling_frequency) > MAX_PROJECTION_BLOCK_SAMPLES:
                 content = self._waveform_factory.signal_start_duration(*arguments, **waveform)
                 pre = pre if content is None else min(content, pre)
+                pre += self._solar_residual(params, float(params["coa_time"]) - pre)
         return _projected_duration(pre, sampling_frequency)
 
     def pre_coalescence_duration(

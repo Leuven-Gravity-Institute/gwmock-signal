@@ -340,7 +340,9 @@ of another length, the same samples differ by about $2 \times 10^{-7}$ of their
 peak, which is within the accuracy above.
 
 Before the signal's content begins, a window is zero, as the whole signal's strain
-leaves out the padding there (below).
+leaves out the padding there (below). Days before `reference_time` the delay that is
+left can bring the content forward, by up to 11 s at twelve days, and the window is
+zero before that.
 
 ## Long signals are projected in blocks
 
