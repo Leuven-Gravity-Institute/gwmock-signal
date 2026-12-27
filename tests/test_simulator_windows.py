@@ -125,13 +125,20 @@ def test_the_limits_of_the_choice_between_whole_and_windows(monkeypatch):
 
 @pytest.mark.parametrize(
     ("model", "arguments"),
-    [("IMRPhenomXP_NRTidalv3", {}), ("IMRPhenomXPHM", {}), ("IMRPhenomXPHM", {"PhenomXPHMThresholdMband": 0.0})],
-    ids=["tidal", "multibanding", "half-of-the-multibanding"],
+    [
+        ("IMRPhenomPv2", {}),
+        ("IMRPhenomXP_NRTidalv3", {}),
+        ("IMRPhenomXPHM", {}),
+        ("IMRPhenomXPHM", {"PhenomXPHMThresholdMband": 0.0}),
+    ],
+    ids=["no-windows", "tidal-multibanding", "multibanding", "half-of-the-multibanding"],
 )
 def test_a_signal_of_hours_that_windows_do_not_serve_stays_whole(model, arguments):
     """Without an error, although the caller's windows are long enough: the projection still takes it whole."""
     simulator = _simulator(model)
     params = {**_HOURS, "waveform_arguments": arguments}
+    if model == "IMRPhenomPv2":
+        params.update(detector_frame_mass_1=6.0, detector_frame_mass_2=5.0)
     if model == "IMRPhenomXP_NRTidalv3":
         params.update(detector_frame_mass_1=1.6, detector_frame_mass_2=1.4, lambda_1=300.0, lambda_2=500.0)
     f_min = 5.0 if model == "IMRPhenomXP_NRTidalv3" else 2.5
@@ -139,24 +146,39 @@ def test_a_signal_of_hours_that_windows_do_not_serve_stays_whole(model, argument
     assert simulator.needs_window(params, 8192.0, f_min, window_duration=2048.0) is False
 
 
+#: Redshifted neutron stars from 2.5 Hz: a buffer of 8192 s.
+_NEUTRON_STARS_OF_HOURS = {
+    **_HOURS,
+    "detector_frame_mass_1": 6.5,
+    "detector_frame_mass_2": 5.5,
+    "lambda_1": 100.0,
+    "lambda_2": 300.0,
+}
+
+
 @pytest.mark.slow
-def test_the_joined_windows_of_a_signal_of_hours_are_the_whole_signal():
+@pytest.mark.parametrize(
+    ("model", "params"),
+    [("IMRPhenomXPHM", _HOURS), ("IMRPhenomXP_NRTidalv3", _NEUTRON_STARS_OF_HOURS)],
+    ids=["black-holes", "neutron-stars"],
+)
+def test_the_joined_windows_of_a_signal_of_hours_are_the_whole_signal(model, params):
     """2048 s windows of a precessing binary from 2.5 Hz, merger included, joined, against the signal whole.
 
-    Measured 2.2e-7 of the detector's peak at worst, in the window with the merger.
+    Measured 2.2e-7 of the detector's peak at worst for the black holes, in the window with the merger.
     """
     pytest.importorskip("jax")
-    simulator = _simulator(projection_backend="jax")
+    simulator = _simulator(model, projection_backend="jax")
     fs, width = 2048.0, 2048.0
     grid = SamplingGrid(_TC - 500.0, fs)
     settings = {"sampling_frequency": fs, "minimum_frequency": 2.5, "output_grid": grid}
-    assert simulator.needs_window(_HOURS, fs, 2.5, window_duration=width)
-    whole = simulator.simulate(_HOURS, ["E1"], **settings)["E1"]
-    # Three windows from before the content to after the buffer's end.
-    start = grid.epoch - 2.0 * width
+    assert simulator.needs_window(params, fs, 2.5, window_duration=width)
+    whole = simulator.simulate(params, ["E1"], **settings)["E1"]
+    # Four windows from before the content to after the buffer's end.
+    start = grid.epoch - 3.0 * width
     joined = [
-        simulator.simulate(_HOURS, ["E1"], window=(start + k * width, start + (k + 1) * width), **settings)["E1"]
-        for k in range(3)
+        simulator.simulate(params, ["E1"], window=(start + k * width, start + (k + 1) * width), **settings)["E1"]
+        for k in range(4)
     ]
     assert float(joined[0].t0) == start < float(whole.t0)
     windows = np.concatenate([np.asarray(piece.data) for piece in joined])

@@ -76,8 +76,15 @@ _WINDOW_MODES: dict[str, tuple[tuple[int, int], ...]] = {
     "IMRPhenomXPHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
     "IMRPhenomXHM": ((2, 2), (2, 1), (3, 3), (3, 2), (4, 4)),
     "IMRPhenomXP": ((2, 2),),
+    "IMRPhenomXP_NRTidalv3": ((2, 2),),
     "IMRPhenomXAS": ((2, 2),),
 }
+
+#: Windowed models whose frequency sequence depends on its highest frequency: LALSimulation places their
+#: coalescence with the phase at the tidal merger frequency, or at the highest frequency requested if that is
+#: lower. A band ending below the merger would then be shifted in time against the whole buffer (by 3.4 s for a
+#: 1.6 + 1.4 solar-mass binary and a band up to 50 Hz), so the Nyquist frequency is evaluated with every band.
+_ALIGNED_AT_HIGHEST_FREQUENCY = frozenset({"IMRPhenomXP_NRTidalv3"})
 
 
 #: The multibanding thresholds each windowed model reads. Multibanding interpolates the model across its
@@ -89,6 +96,7 @@ _WINDOW_MULTIBANDING: dict[str, tuple[str, ...]] = {
     "IMRPhenomXPHM": ("PhenomXPHMThresholdMband", "PhenomXHMThresholdMband"),
     "IMRPhenomXHM": ("PhenomXHMThresholdMband",),
     "IMRPhenomXP": (),  # IMRPhenomXP reads neither threshold: its waveform is the same with either set
+    "IMRPhenomXP_NRTidalv3": ("PhenomXPHMThresholdMband", "PhenomXHMThresholdMband"),
     "IMRPhenomXAS": (),
 }
 
@@ -707,6 +715,7 @@ class LALSimulationBackend(WaveformBackend):
         bands: list[tuple[list[tuple[int, int]], float, float, float, float, int, int]],
         n_groups: int,
         cutoff_taper: tuple[float, float],
+        nyquist: float,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Sum each harmonic group, evaluated on its band and tapered at its edges and below the cutoff."""
         lal = _lalsuite.require("lal", self.LAL_FEATURE)
@@ -722,8 +731,11 @@ class LALSimulationBackend(WaveformBackend):
             if n_groups > 1 or "ModeArray" in arguments:
                 arguments["ModeArray"] = tuple(group)
             _apply_waveform_arguments(lal_params, arguments)
-            sequence = lal.CreateREAL8Vector(last - first + 1)
-            sequence.data = freqs[band]
+            requested = freqs[band]
+            if approximant in _ALIGNED_AT_HIGHEST_FREQUENCY and requested[-1] < nyquist:
+                requested = np.append(requested, nyquist)  # left out of the band again below
+            sequence = lal.CreateREAL8Vector(requested.size)
+            sequence.data = requested
             hp, hc = lalsimulation.SimInspiralChooseFDWaveformSequence(
                 p.coa_phase,
                 p.mass1 * MSUN,
@@ -746,8 +758,8 @@ class LALSimulationBackend(WaveformBackend):
                 weight = weight * conditioning.raised_cosine_taper(freqs[band], lo, lo_flat)
             if hi_flat < hi:
                 weight = weight * (1.0 - conditioning.raised_cosine_taper(freqs[band], hi_flat, hi))
-            total_p[band] += np.nan_to_num(np.asarray(hp.data.data)) * weight
-            total_c[band] += np.nan_to_num(np.asarray(hc.data.data)) * weight
+            total_p[band] += np.nan_to_num(np.asarray(hp.data.data)[: weight.size]) * weight
+            total_c[band] += np.nan_to_num(np.asarray(hc.data.data)[: weight.size]) * weight
         return total_p, total_c
 
     def supports_windows(self, approximant: str) -> bool:
@@ -920,6 +932,7 @@ class LALSimulationBackend(WaveformBackend):
             bands=bands,
             n_groups=len(groups),
             cutoff_taper=(plan.start_frequency, minimum_frequency),
+            nyquist=sampling_frequency / 2.0,
         )
         # Coalescence sits at t = 0 in the frequency-domain convention; move sample 0 of the piece to t0_rel.
         shift = np.exp(2j * np.pi * freqs * t0_rel)
