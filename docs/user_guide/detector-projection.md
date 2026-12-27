@@ -287,8 +287,9 @@ A light binary from a low cutoff lasts days: a 2.46 + 0.45 $M_\odot$ binary from
 8192 Hz. Such a signal is too long to generate in one buffer and longer than
 one projection call may span. `CBCSimulator.needs_window(params, fs, f_min)`
 says so: it is true when the buffer and the projection's padding at both ends
-exceed `MAX_LINEAR_SIDEREAL_SPAN_SECONDS`. The signal is then simulated one
-time window at a time:
+exceed `MAX_LINEAR_SIDEREAL_SPAN_SECONDS`, and for some shorter signals if you
+tell it how long your windows are (below). The signal is then simulated one time
+window at a time:
 
 ```python
 strain = sim.simulate(

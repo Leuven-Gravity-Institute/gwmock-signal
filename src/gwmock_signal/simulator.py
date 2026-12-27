@@ -750,9 +750,10 @@ MAX_WINDOW_PIECE_SAMPLES = 2**24
 #: Seconds before a binary's coalescence at which a generated stretch of a window ends and the next one starts. A stretch
 #: that reaches the merger costs a transform at the full bandwidth over its whole length, and holds traces of the cut at
 #: the Nyquist frequency that make its blocks need the full rate. The LAL backend generates a margin beyond a stretch for
-#: its frequency resolution, longer for a heavier binary. Ending this early keeps the margin clear of the merger for
-#: every binary with a buffer above :data:`MAX_WHOLE_SIGNAL_SECONDS` from 2.5 Hz: 296 s are enough at 22 + 17.6 solar
-#: masses, 179 s at 8 + 6.4. For a heavier one the split only costs time.
+#: its frequency resolution, longer for a heavier binary and for an earlier end. From 2.5 Hz the latest end whose margin
+#: stops short of the merger, its ringdown and taper included, is 179 s before the coalescence at 8 + 6.4 solar masses and
+#: 296 s at 22 + 17.6, about the heaviest binary with a buffer above :data:`MAX_WHOLE_SIGNAL_SECONDS`. For a heavier
+#: one, or a lower cutoff, the split may only cost time.
 _MERGER_STRETCH_SECONDS = 320.0
 
 
@@ -1240,8 +1241,9 @@ class CBCSimulator(TransientSimulator):
         - Above :data:`~gwmock_signal.projection.network.MAX_LINEAR_SIDEREAL_SPAN_SECONDS`, the longest signal the
           projection takes, always: a light binary from a low cutoff, which lasts days.
         - Above :data:`MAX_WHOLE_SIGNAL_SECONDS`, if *window_duration* is at least :data:`MIN_WINDOW_SECONDS` and the
-          model can be generated in windows: that is faster and holds a window in memory, not the buffer. In shorter
-          windows such a signal would take longer than whole.
+          model can be generated in windows: that is faster and holds a window in memory instead of the buffer. Shorter
+          windows can still pay for some signals, but each costs a second or more: a signal of three hours took longer
+          in windows of 16 s than whole.
         - Otherwise not, nor when the backend cannot say how long its buffer is.
 
         Args:
