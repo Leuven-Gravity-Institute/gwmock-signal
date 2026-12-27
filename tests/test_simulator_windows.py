@@ -263,6 +263,7 @@ def test_a_short_window_generates_only_a_little_more_than_itself(monkeypatch):
 def test_a_block_and_its_margins_stay_within_the_projection_span(monkeypatch):
     """At a low rate a block of 2**21 samples would outlast the rotating projection's span; it is cut to fit."""
     calls = _record_window_requests(monkeypatch)
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_WINDOW_PIECE_SAMPLES", 1)  # each piece generated on its own
     monkeypatch.setattr("gwmock_signal.simulator.MAX_LINEAR_SIDEREAL_SPAN_SECONDS", 100.0)
     fs = 64.0
     window = (_TC - 300.0, _TC)
@@ -278,6 +279,7 @@ def test_a_capped_block_fits_the_projection_span_with_its_padding(monkeypatch, p
     if projection_backend == "jax":
         pytest.importorskip("jax")
     calls = _record_window_requests(monkeypatch)
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_WINDOW_PIECE_SAMPLES", 1)  # each piece generated on its own
     monkeypatch.setattr("gwmock_signal.simulator.MAX_LINEAR_SIDEREAL_SPAN_SECONDS", 100.0)
     monkeypatch.setattr("gwmock_signal.projection.network.MAX_LINEAR_SIDEREAL_SPAN_SECONDS", 100.0)
     fs = 64.0
@@ -292,6 +294,7 @@ def test_a_capped_block_fits_the_projection_span_with_its_padding(monkeypatch, p
 def test_a_one_shot_mode_array_reaches_every_block(monkeypatch):
     """An iterator of harmonics is read once per simulation, so every block gets the same harmonics."""
     calls = _record_window_requests(monkeypatch)
+    monkeypatch.setattr("gwmock_signal.simulator.MAX_WINDOW_PIECE_SAMPLES", 1)  # each piece generated on its own
     monkeypatch.setattr("gwmock_signal.simulator.MAX_PROJECTION_BLOCK_SAMPLES", 2**12)
     modes = iter([(2, 2), (2, -2)])
     params = {**_SHORT, "waveform_arguments": {**_ARGUMENTS, "ModeArray": modes}}
