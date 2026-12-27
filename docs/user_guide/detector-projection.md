@@ -319,6 +319,12 @@ binaries from 2.5 Hz took:
 
 A buffer of 4096 s took 108 s whole and 174 s in 2048 s windows.
 
+For a binary neutron star the memory matters more. On a slower core, an
+IMRPhenomXP_NRTidalv3 signal of 4 + 3.6 $M_\odot$ with multibanding off, whose
+buffer lasts 16,384 s, took 393 s and 9.2 GB whole, and 236 s and 1.7 GB in
+2048 s windows. One of 1.6 + 1.44 $M_\odot$ (65,536 s) took 667 s and 1.6 GB in
+windows.
+
 The LAL backend generates each window by band synthesis. For each co-precessing
 harmonic group $|m|$ it evaluates the frequency-domain model only on the band
 whose stationary-phase times cover the window plus margins, from
