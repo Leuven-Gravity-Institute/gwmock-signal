@@ -527,7 +527,7 @@ def test_window_pieces_are_cut_from_one_stretch_up_to_its_limit(monkeypatch):
         t = window[0] + np.arange(round((window[1] - window[0]) * fs)) / fs
         return TimeSeries(t, t0=window[0], sample_rate=fs), TimeSeries(-t, t0=window[0], sample_rate=fs)
 
-    pieces = _WindowPieces(generate, fs)
+    pieces = _WindowPieces(generate, fs, merger=1e6)
     n, step = 100, 80
     for k in range(5):
         start = 1000.0 + k * step / fs
@@ -536,3 +536,49 @@ def test_window_pieces_are_cut_from_one_stretch_up_to_its_limit(monkeypatch):
         np.testing.assert_array_equal(np.asarray(cross.data), -np.asarray(plus.data))
         assert float(plus.t0) == start
     assert [round((b - a) * fs) for a, b in asked] == [250, 250, 100]
+
+
+def test_a_window_generates_the_minutes_before_the_merger_apart():
+    """The stretch before them ends clear of the merger, and the pieces that reach further share the next one."""
+    fs = 8.0
+    merger = 2000.0
+    quiet_end = merger - module._MERGER_STRETCH_SECONDS
+    asked = []
+
+    def generate(window):
+        asked.append(window)
+        t = window[0] + np.arange(round((window[1] - window[0]) * fs)) / fs
+        return TimeSeries(t, t0=window[0], sample_rate=fs), TimeSeries(-t, t0=window[0], sample_rate=fs)
+
+    pieces = _WindowPieces(generate, fs, merger=merger)
+    seconds, count = 100.0, 12
+    for k in range(count):
+        start = 1000.0 + k * seconds
+        plus, _ = pieces(start, round(seconds * fs), round((count - k) * seconds * fs))
+        np.testing.assert_array_equal(np.asarray(plus.data), start + np.arange(round(seconds * fs)) / fs)
+    assert asked == [(1000.0, quiet_end), (1600.0, 1000.0 + count * seconds)]
+
+
+def test_the_stretch_before_the_merger_stays_clear_of_it(monkeypatch, rates):
+    """It is generated on the inspiral's band, so its blocks need no full rate, as those of a stretch with the merger do.
+
+    A 22 + 17.6 binary from 2.5 Hz, near the heaviest whose buffer exceeds ``MAX_WHOLE_SIGNAL_SECONDS``: its margins
+    are the longest.
+    """
+    params = {**_LIGHT, "detector_frame_mass_1": 22.0, "detector_frame_mass_2": 17.6}
+    fs = 2048.0
+    simulator = _simulator("IMRPhenomXPHM", "jax")
+
+    def of(seconds: float) -> list[float]:
+        rates.clear()
+        monkeypatch.setattr(module, "_MERGER_STRETCH_SECONDS", seconds)
+        monkeypatch.setattr(module, "MAX_PROJECTION_BLOCK_SAMPLES", round(256.0 * fs))
+        simulator.simulate(
+            params, ["E1"], sampling_frequency=fs, minimum_frequency=2.5, window=(_TC - 1200.0, _TC + 40.0)
+        )
+        return list(rates)
+
+    apart, together = of(module._MERGER_STRETCH_SECONDS), of(1e9)
+    assert len(apart) == len(together)
+    assert apart[:2] == [256.0, 256.0]
+    assert apart.count(fs) < together.count(fs)

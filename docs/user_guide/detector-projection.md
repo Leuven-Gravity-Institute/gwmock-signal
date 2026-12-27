@@ -280,7 +280,7 @@ you select it. Calling the projection function directly does not: in 32-bit mode
 it raises rather than returning a series that is wrong by ~1% of peak while
 still looking like strain.
 
-## Signals longer than a day
+## Signals generated in windows
 
 A light binary from a low cutoff lasts days: a 2.46 + 0.45 $M_\odot$ binary from
 2.5 Hz has a $1.05 \times 10^6$ s buffer, about $8.6 \times 10^9$ samples at
@@ -300,6 +300,23 @@ strain = sim.simulate(
     window=(segment_start, segment_end),
 )
 ```
+
+Windows also pay for a signal of hours. The cost of a whole waveform grows with
+its buffer, which stays in memory, while a window away from the merger costs a
+few seconds. Tell `needs_window` how long your windows are, with
+`window_duration`, and it is also true above `MAX_WHOLE_SIGNAL_SECONDS` (two
+hours) if they last at least `MIN_WINDOW_SECONDS` (256 s) and the model can be
+generated in windows. Any other signal that the projection takes is generated
+whole. For three detectors at 8192 Hz on one CPU core, with
+`projection_backend="jax"` and every effect on, precessing IMRPhenomXPHM
+binaries from 2.5 Hz took:
+
+| Masses ($M_\odot$) | Buffer | Whole         | 2048 s windows | 512 s windows |
+| ------------------ | ------ | ------------- | -------------- | ------------- |
+| 22 + 17.6          | 8192 s | 156 s, 5.1 GB | 97 s, 2.5 GB   | 104 s, 1.8 GB |
+| 15 + 12            | 8192 s | 253 s, 5.2 GB | 120 s, 2.5 GB  | 115 s, 1.8 GB |
+
+A buffer of 4096 s took 108 s whole and 174 s in 2048 s windows.
 
 The LAL backend generates each window by band synthesis. For each co-precessing
 harmonic group $|m|$ it evaluates the frequency-domain model only on the band
@@ -338,6 +355,11 @@ hours long, so up to $2^{24}$ samples (2048 s at 8192 Hz) are generated in one
 call and cut into the blocks that are projected (below). Generated in stretches
 of another length, the same samples differ by about $2 \times 10^{-7}$ of their
 peak, which is within the accuracy above.
+
+A stretch that holds the merger is generated at the full bandwidth over its
+whole length, and its blocks need a higher projection rate. The last few
+minutes before the coalescence are therefore generated apart from the rest of
+their window.
 
 Before the signal's content begins, a window is zero, as the whole signal's strain
 leaves out the padding there (below). Days before `reference_time` the delay that is

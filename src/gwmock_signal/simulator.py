@@ -636,6 +636,7 @@ class TransientSimulator(GWSimulator):
                         params, sampling_frequency, minimum_frequency, window
                     ),
                     sampling_frequency,
+                    merger=self.timing_reference(params),
                 ),
                 lattice=output_grid.epoch if output_grid is not None else float(window[0]),
                 sampling_frequency=sampling_frequency,
@@ -746,6 +747,23 @@ MAX_PROJECTION_BLOCK_SAMPLES = 2**21
 MAX_WINDOW_PIECE_SAMPLES = 2**24
 
 
+#: Seconds before a binary's coalescence at which a generated stretch of a window ends and the next one starts. A stretch
+#: that reaches the merger costs a transform at the full bandwidth over its whole length, and holds traces of the cut at
+#: the Nyquist frequency that make its blocks need the full rate. The LAL backend generates a margin beyond a stretch for
+#: its frequency resolution, longer for a heavier binary. Ending this early keeps the margin clear of the merger for
+#: every binary with a buffer above :data:`MAX_WHOLE_SIGNAL_SECONDS` from 2.5 Hz: 296 s are enough at 22 + 17.6 solar
+#: masses, 179 s at 8 + 6.4. For a heavier one the split only costs time.
+_MERGER_STRETCH_SECONDS = 320.0
+
+
+#: The longest signal, with the projection's padding, that is generated whole although windows are available, in seconds,
+#: and the shortest windows it is worth generating a longer one in; see :meth:`CBCSimulator.needs_window`. A window
+#: costs a second or more whatever its length, and the cost of the whole waveform grows with its buffer. The LAL
+#: backend's buffers hold a power of two of samples: at 8192 Hz one of 4096 s is cheaper whole, one of 8192 s in windows.
+MAX_WHOLE_SIGNAL_SECONDS = 7200.0
+MIN_WINDOW_SECONDS = 256.0
+
+
 #: The sampling rates a block is projected at when its content allows it, tried in this order, in Hz. Only those
 #: that divide the signal's own rate are used. At 256 Hz a block already costs less to project than to transform, so
 #: a lower rate would gain nothing. The projection's margins hold its kernel at each.
@@ -844,12 +862,21 @@ def _interpolated(series: TimeSeries, factor: int) -> TimeSeries:
 
 
 class _WindowPieces:
-    """The pieces of a window's polarizations, cut from as few generated stretches as :data:`MAX_WINDOW_PIECE_SAMPLES` allows."""
+    """The pieces of a window's polarizations, cut from as few generated stretches as :data:`MAX_WINDOW_PIECE_SAMPLES` allows.
+
+    A stretch also ends :data:`_MERGER_STRETCH_SECONDS` before *merger*, unless its first piece reaches further: a
+    stretch with the merger is generated at the full bandwidth over its whole length.
+    """
 
     def __init__(
-        self, generate: Callable[[tuple[float, float]], tuple[TimeSeries, TimeSeries]], sampling_frequency: float
+        self,
+        generate: Callable[[tuple[float, float]], tuple[TimeSeries, TimeSeries]],
+        sampling_frequency: float,
+        *,
+        merger: float,
     ) -> None:
         self._generate = generate
+        self._quiet_end = merger - _MERGER_STRETCH_SECONDS
         self._fs = float(sampling_frequency)
         self._held: tuple[TimeSeries, TimeSeries] | None = None
 
@@ -857,6 +884,9 @@ class _WindowPieces:
         """Return *n* samples from GPS *start*, of the *n_left* that this and the later pieces read."""
         if self._held is None or self._index(start) + n > self._held[0].n_samples:
             length = max(min(n_left, MAX_WINDOW_PIECE_SAMPLES), n)
+            before_merger = math.floor((self._quiet_end - start) * self._fs)
+            if n <= before_merger < length:
+                length = before_merger
             self._held = self._generate((start, start + length / self._fs))
         first = self._index(start)
         return tuple(  # type: ignore[return-value]
@@ -1194,31 +1224,51 @@ class CBCSimulator(TransientSimulator):
         )
         return result["plus"], result["cross"]
 
-    def needs_window(self, params: Mapping[str, Any], sampling_frequency: float, minimum_frequency: float) -> bool:
-        """Whether the whole projected signal is longer than the projection takes, so it is generated in windows.
+    def needs_window(
+        self,
+        params: Mapping[str, Any],
+        sampling_frequency: float,
+        minimum_frequency: float,
+        *,
+        window_duration: float | None = None,
+    ) -> bool:
+        """Whether the signal is to be generated in windows (``window`` on :meth:`simulate`) and not whole.
 
-        True when the backend's buffer and the projection's padding at both ends
-        (:meth:`pre_coalescence_duration` + :meth:`post_coalescence_duration`) exceed
-        :data:`~gwmock_signal.projection.network.MAX_LINEAR_SIDEREAL_SPAN_SECONDS` -- a light binary from a
-        low cutoff, which lasts days. Such a signal is then simulated window by window (``window`` on
-        :meth:`simulate`); every other signal is generated whole, as before. False when the backend cannot
-        say how long its buffer is.
+        The length that decides is that of the backend's buffer and the projection's padding at both ends
+        (:meth:`pre_coalescence_duration` + :meth:`post_coalescence_duration`):
+
+        - Above :data:`~gwmock_signal.projection.network.MAX_LINEAR_SIDEREAL_SPAN_SECONDS`, the longest signal the
+          projection takes, always: a light binary from a low cutoff, which lasts days.
+        - Above :data:`MAX_WHOLE_SIGNAL_SECONDS`, if *window_duration* is at least :data:`MIN_WINDOW_SECONDS` and the
+          model can be generated in windows: that is faster and holds a window in memory, not the buffer. In shorter
+          windows such a signal would take longer than whole.
+        - Otherwise not, nor when the backend cannot say how long its buffer is.
+
+        Args:
+            params: Source parameters, as :meth:`generate_polarizations` takes them.
+            sampling_frequency: Sample rate in Hz.
+            minimum_frequency: Low-frequency cutoff in Hz.
+            window_duration: Seconds of each window the caller would ask for. ``None``, the default, leaves every
+                signal whole that the projection takes.
 
         Raises:
-            ValueError: If the signal needs windows and the model cannot be generated in them, or only with
-                multibanding off and it is on.
+            ValueError: If the signal is longer than the projection takes and the model cannot be generated in
+                windows, or only with multibanding off and it is on.
         """
         pre = self.pre_coalescence_duration(params, sampling_frequency, minimum_frequency)
         post = self.post_coalescence_duration(params, sampling_frequency, minimum_frequency)
-        if pre is None or post is None or pre + post <= MAX_LINEAR_SIDEREAL_SPAN_SECONDS:
+        if pre is None or post is None or pre + post <= MAX_WHOLE_SIGNAL_SECONDS:
+            return False
+        fits = pre + post <= MAX_LINEAR_SIDEREAL_SPAN_SECONDS
+        if fits and (window_duration is None or window_duration < MIN_WINDOW_SECONDS):
             return False
         refusal = self._waveform_factory.window_refusal(self._waveform_model, params.get("waveform_arguments"))
-        if refusal is not None:
+        if refusal is not None and not fits:
             raise ValueError(
                 f"{self._waveform_model} lasts {pre + post:.0f} s here, longer than the projection takes "
                 f"({MAX_LINEAR_SIDEREAL_SPAN_SECONDS:.0f} s), so it must be generated in time windows: {refusal}"
             )
-        return True
+        return refusal is None
 
     def generate_window_polarizations(
         self,

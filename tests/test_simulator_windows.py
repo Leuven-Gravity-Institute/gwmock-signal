@@ -15,7 +15,12 @@ from gwmock_signal.injection.core import _inject as simulator_inject
 from gwmock_signal.projection.network import MAX_LINEAR_SIDEREAL_SPAN_SECONDS, _project, _resolve_effects
 from gwmock_signal.projection.resampling import DEFAULT_KAISER_BETA, DEFAULT_SINC_TAPS
 from gwmock_signal.sampling_grid import SamplingGrid
-from gwmock_signal.simulator import CBCSimulator, _waveform_parameters
+from gwmock_signal.simulator import (
+    MAX_WHOLE_SIGNAL_SECONDS,
+    MIN_WINDOW_SECONDS,
+    CBCSimulator,
+    _waveform_parameters,
+)
 from gwmock_signal.timeseries import TimeSeries
 from gwmock_signal.waveform.backends.lal import LALSimulationBackend
 
@@ -74,6 +79,91 @@ def test_needs_window_refuses_a_long_signal_of_a_model_without_windows():
     params = {key: value for key, value in _LONG.items() if key != "waveform_arguments"}
     with pytest.raises(ValueError, match="cannot be generated in time windows"):
         _simulator("IMRPhenomD").needs_window(params, 8192.0, 2.5)
+
+
+#: From 2.5 Hz: a buffer of 8192 s, the shortest above ``MAX_WHOLE_SIGNAL_SECONDS``, with content for 4184 s of it.
+_HOURS = {**_SHORT, "detector_frame_mass_1": 22.0, "detector_frame_mass_2": 17.6}
+#: From 2.5 Hz: a buffer of 4096 s, the longest below it.
+_AN_HOUR = {**_SHORT, "detector_frame_mass_1": 28.0, "detector_frame_mass_2": 22.4}
+
+
+def _length(simulator: CBCSimulator, params: dict, fs: float = 8192.0, f_min: float = 2.5) -> float:
+    return simulator.pre_coalescence_duration(params, fs, f_min) + simulator.post_coalescence_duration(
+        params, fs, f_min
+    )
+
+
+def test_a_signal_of_hours_needs_windows_if_they_are_long():
+    """Windows are for a signal above the limit, and only for a caller whose windows are long enough to gain."""
+    simulator = _simulator()
+    assert 8192.0 <= _length(simulator, _HOURS) < 8200.0
+    assert 4096.0 <= _length(simulator, _AN_HOUR) < 4100.0
+    assert simulator.needs_window(_HOURS, 8192.0, 2.5, window_duration=2048.0)
+    assert not simulator.needs_window(_AN_HOUR, 8192.0, 2.5, window_duration=2048.0)
+    assert not simulator.needs_window(_HOURS, 8192.0, 2.5, window_duration=16.0)
+    assert not simulator.needs_window(_HOURS, 8192.0, 2.5)
+    # Above what the projection takes, windows of any length are needed.
+    assert simulator.needs_window(_LONG, 8192.0, 2.5, window_duration=16.0)
+
+
+def test_the_limits_of_the_choice_between_whole_and_windows(monkeypatch):
+    """A signal at the limit stays whole, and a window at its limit is long enough."""
+    simulator = _simulator()
+    monkeypatch.setattr(simulator, "post_coalescence_duration", lambda *_: 0.0)
+
+    def needs_window(length: float, window: float) -> bool:
+        monkeypatch.setattr(simulator, "pre_coalescence_duration", lambda *_: length)
+        return simulator.needs_window(_HOURS, 8192.0, 2.5, window_duration=window)
+
+    above = np.nextafter(MAX_WHOLE_SIGNAL_SECONDS, np.inf)
+    assert not needs_window(MAX_WHOLE_SIGNAL_SECONDS, MIN_WINDOW_SECONDS)
+    assert needs_window(above, MIN_WINDOW_SECONDS)
+    assert not needs_window(above, np.nextafter(MIN_WINDOW_SECONDS, 0.0))
+    assert not needs_window(MAX_LINEAR_SIDEREAL_SPAN_SECONDS, 16.0)
+    assert needs_window(np.nextafter(MAX_LINEAR_SIDEREAL_SPAN_SECONDS, np.inf), 16.0)
+
+
+@pytest.mark.parametrize(
+    ("model", "arguments"),
+    [("IMRPhenomXP_NRTidalv3", {}), ("IMRPhenomXPHM", {}), ("IMRPhenomXPHM", {"PhenomXPHMThresholdMband": 0.0})],
+    ids=["tidal", "multibanding", "half-of-the-multibanding"],
+)
+def test_a_signal_of_hours_that_windows_do_not_serve_stays_whole(model, arguments):
+    """Without an error, although the caller's windows are long enough: the projection still takes it whole."""
+    simulator = _simulator(model)
+    params = {**_HOURS, "waveform_arguments": arguments}
+    if model == "IMRPhenomXP_NRTidalv3":
+        params.update(detector_frame_mass_1=1.6, detector_frame_mass_2=1.4, lambda_1=300.0, lambda_2=500.0)
+    f_min = 5.0 if model == "IMRPhenomXP_NRTidalv3" else 2.5
+    assert MAX_WHOLE_SIGNAL_SECONDS < _length(simulator, params, f_min=f_min) <= MAX_LINEAR_SIDEREAL_SPAN_SECONDS
+    assert simulator.needs_window(params, 8192.0, f_min, window_duration=2048.0) is False
+
+
+@pytest.mark.slow
+def test_the_joined_windows_of_a_signal_of_hours_are_the_whole_signal():
+    """2048 s windows of a precessing binary from 2.5 Hz, merger included, joined, against the signal whole.
+
+    Measured 2.2e-7 of the detector's peak at worst, in the window with the merger.
+    """
+    pytest.importorskip("jax")
+    simulator = _simulator(projection_backend="jax")
+    fs, width = 2048.0, 2048.0
+    grid = SamplingGrid(_TC - 500.0, fs)
+    settings = {"sampling_frequency": fs, "minimum_frequency": 2.5, "output_grid": grid}
+    assert simulator.needs_window(_HOURS, fs, 2.5, window_duration=width)
+    whole = simulator.simulate(_HOURS, ["E1"], **settings)["E1"]
+    # Three windows from before the content to after the buffer's end.
+    start = grid.epoch - 2.0 * width
+    joined = [
+        simulator.simulate(_HOURS, ["E1"], window=(start + k * width, start + (k + 1) * width), **settings)["E1"]
+        for k in range(3)
+    ]
+    assert float(joined[0].t0) == start < float(whole.t0)
+    windows = np.concatenate([np.asarray(piece.data) for piece in joined])
+    reference = np.zeros(windows.size)
+    first = round((float(whole.t0) - start) * fs)
+    reference[first : first + whole.n_samples] = np.asarray(whole.data)
+    assert np.max(np.abs(windows - reference)) < 1e-6 * np.max(np.abs(reference))
 
 
 def test_a_window_is_projected_with_earth_rotation_only():
