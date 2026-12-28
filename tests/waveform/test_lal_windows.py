@@ -27,7 +27,12 @@ import numpy as np
 import pytest
 
 from gwmock_signal.waveform.backends import lal as lal_backend
-from gwmock_signal.waveform.backends.lal import _WINDOW_MODES, LALSimulationBackend, window_refusal
+from gwmock_signal.waveform.backends.lal import (
+    _ALIGNED_AT_HIGHEST_FREQUENCY,
+    _WINDOW_MODES,
+    LALSimulationBackend,
+    window_refusal,
+)
 
 _FS = 2048.0
 _F_MIN = 5.0
@@ -50,6 +55,18 @@ _PARAMS = {
     "waveform_arguments": {"PhenomXPHMThresholdMband": 0.0, "PhenomXHMThresholdMband": 0.0},
 }
 
+#: Redshifted binary neutron stars, merging between 700 and 1000 Hz.
+_NEUTRON_STARS = {
+    "nearly equal": {"detector_frame_mass_1": 3.6, "detector_frame_mass_2": 3.3, "lambda_1": 300.0, "lambda_2": 500.0},
+    "unequal and precessing": {
+        "detector_frame_mass_1": 4.1,
+        "detector_frame_mass_2": 2.6,
+        "lambda_1": 150.0,
+        "lambda_2": 2500.0,
+    },
+}
+_NEUTRON_STARS["nearly equal"].update(spin_1x=0.0, spin_1y=0.0, spin_1z=0.02, spin_2x=0.0, spin_2y=0.0, spin_2z=0.01)
+
 #: Windows relative to coalescence: in the inspiral, through the merger, and from before the buffer starts.
 _WINDOWS = {"inspiral": (-700.0, -500.0), "late inspiral": (-400.0, -100.0), "merger": (-50.0, 2.0)}
 
@@ -60,6 +77,8 @@ def _params(approximant: str) -> dict:
         params.update(spin_1x=0.0, spin_1y=0.0, spin_2x=0.0, spin_2y=0.0)
     if approximant == "IMRPhenomXAS":
         params["waveform_arguments"] = {}
+    if approximant == "IMRPhenomXP_NRTidalv3":
+        params.update(_NEUTRON_STARS["unequal and precessing"])
     return params
 
 
@@ -96,13 +115,15 @@ def test_frequency_sequence_matches_the_uniform_grid(approximant):
         delta_f, 10.0, 512.0, 2.0, lal_params, approx,
     )  # fmt: skip
     indices = np.arange(round(30 / delta_f), round(60 / delta_f))
-    sequence = lal.CreateREAL8Vector(indices.size)
-    sequence.data = indices * delta_f
+    # A model placed by its highest frequency is asked for the grid's too, as the window path does.
+    highest = [512.0] if approximant in _ALIGNED_AT_HIGHEST_FREQUENCY else []
+    sequence = lal.CreateREAL8Vector(indices.size + len(highest))
+    sequence.data = np.append(indices * delta_f, highest)
     sp, _ = lalsimulation.SimInspiralChooseFDWaveformSequence(
         params["coa_phase"], *masses, *spins, 2.0, distance, params["inclination"], lal_params, approx, sequence
     )
     uniform = np.asarray(hp.data.data)[indices]
-    assert np.max(np.abs(np.asarray(sp.data.data) - uniform)) <= 1e-12 * np.max(np.abs(uniform))
+    assert np.max(np.abs(np.asarray(sp.data.data)[: indices.size] - uniform)) <= 1e-12 * np.max(np.abs(uniform))
 
 
 @pytest.mark.requires_lalsuite
@@ -144,6 +165,48 @@ def test_window_matches_the_whole_buffer(approximant, name):
     assert piece.t0 == _TC + _WINDOWS[name][0]
     assert piece.n_samples == round((_WINDOWS[name][1] - _WINDOWS[name][0]) * _FS)
     assert _max_difference(whole, piece) <= _TOLERANCE
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("name", sorted(_WINDOWS))
+@pytest.mark.parametrize("stars", sorted(_NEUTRON_STARS))
+def test_window_of_a_tidal_signal_matches_the_whole_buffer(stars, name):
+    """Before the merger its band ends below the merger frequency, by which LALSimulation places the signal."""
+    backend = LALSimulationBackend(f_ref=2.0)
+    params = {**_PARAMS, **_NEUTRON_STARS[stars]}
+    whole = backend.generate_td_waveform("IMRPhenomXP_NRTidalv3", _TC, _FS, _F_MIN, **params)["plus"]
+    window = tuple(_TC + edge for edge in _WINDOWS[name])
+    piece = backend.generate_td_window("IMRPhenomXP_NRTidalv3", _TC, _FS, _F_MIN, window, **params)["plus"]
+    assert np.max(np.abs(np.asarray(piece.data))) > 1e-2 * np.max(np.abs(np.asarray(whole.data)))
+    assert _max_difference(whole, piece) <= _TOLERANCE
+
+
+@pytest.mark.requires_lalsuite
+def test_a_band_of_a_tidal_signal_does_not_depend_on_where_it_ends():
+    """The spectrum a window evaluates below the merger is that of a band up to the Nyquist frequency."""
+    backend = LALSimulationBackend(f_ref=2.0)
+    params = {**_PARAMS, **_NEUTRON_STARS["unequal and precessing"]}
+    resolved = backend._resolve_parameters(_FS, _F_MIN, **params)
+    freqs = np.arange(round(20.0 * 64), round(_FS / 2 * 64) + 1) / 64.0
+
+    def spectrum(n_bins):
+        group = [(2, 2), (2, -2)]
+        return backend._window_spectrum(
+            approximant="IMRPhenomXP_NRTidalv3",
+            p=resolved,
+            f_ref=2.0,
+            freqs=freqs[:n_bins],
+            k_first=0,
+            bands=[(group, 0.0, 0.0, np.inf, np.inf, 0, n_bins - 1)],
+            n_groups=1,
+            cutoff_taper=(1.0, 2.0),
+            nyquist=_FS / 2,
+        )
+
+    n_band = 30 * 64  # 20 to 50 Hz
+    for band, full in zip(spectrum(n_band), spectrum(freqs.size), strict=True):
+        assert band.size == n_band
+        assert np.max(np.abs(band - full[:n_band])) <= 1e-12 * np.max(np.abs(full[:n_band]))
 
 
 @pytest.mark.requires_lalsuite

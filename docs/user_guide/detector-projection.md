@@ -319,6 +319,12 @@ binaries from 2.5 Hz took:
 
 A buffer of 4096 s took 108 s whole and 174 s in 2048 s windows.
 
+For a binary neutron star the memory matters more. On a slower core, an
+IMRPhenomXP_NRTidalv3 signal of 4 + 3.6 $M_\odot$ with multibanding off, whose
+buffer lasts 16,384 s, took 393 s and 9.2 GB whole, and 236 s and 1.7 GB in
+2048 s windows. One of 1.6 + 1.44 $M_\odot$ (65,536 s) took 667 s and 1.6 GB in
+windows.
+
 The LAL backend generates each window by band synthesis. For each co-precessing
 harmonic group $|m|$ it evaluates the frequency-domain model only on the band
 whose stationary-phase times cover the window plus margins, from
@@ -331,13 +337,15 @@ projected as a whole tapered signal is. With `reference_time` at `coa_time`,
 every window absorbs the solar-system delay at the same time.
 
 Windows are available for the models whose harmonics are named per mode
-(IMRPhenomXPHM, IMRPhenomXHM, IMRPhenomXP, IMRPhenomXAS). IMRPhenomXPHM needs
-both multibanding thresholds set to 0 (`PhenomXPHMThresholdMband`,
+(IMRPhenomXPHM, IMRPhenomXHM, IMRPhenomXP, IMRPhenomXAS) and for the tidal model
+IMRPhenomXP_NRTidalv3. IMRPhenomXPHM and IMRPhenomXP_NRTidalv3 need both
+multibanding thresholds set to 0 (`PhenomXPHMThresholdMband`,
 `PhenomXHMThresholdMband` in `waveform_arguments`), IMRPhenomXHM the second;
 IMRPhenomXP and IMRPhenomXAS read neither. A frequency sequence is
 evaluated exactly, while multibanding interpolates the model on its uniform
 grid, so with a threshold left on a window would differ from the whole buffer
-by $\sim 10^{-3}$ of peak through merger. Such a request is refused, naming the
+by $\sim 10^{-3}$ of peak through merger (up to $1.6 \times 10^{-3}$ for
+IMRPhenomXP_NRTidalv3, on five binaries). Such a request is refused, naming the
 thresholds to set; a `ModeArray` does not turn multibanding off. Another model
 refuses a signal that needs windows. A window is projected with
 `earth_rotation` on only.
@@ -346,7 +354,9 @@ Measured accuracy against the whole signal, for binaries short enough to
 generate both ways:
 
 - polarizations: $\le 7 \times 10^{-7}$ of peak (6 + 4 $M_\odot$ precessing,
-  2048 Hz), $\le 4 \times 10^{-6}$ (30 + 24 $M_\odot$, 1024 Hz);
+  2048 Hz), $\le 4 \times 10^{-6}$ (30 + 24 $M_\odot$, 1024 Hz), $\le 7 \times
+  10^{-7}$ (IMRPhenomXP_NRTidalv3, five binaries of 3 to 11.4 $M_\odot$, 4096 and
+  8192 Hz);
 - projected strain: $\le 3 \times 10^{-5}$ of the detector's peak, the same for
   `projection_backend="numpy"` and `"jax"`.
 
