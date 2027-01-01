@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
     from gwmock_signal.timeseries import TimeSeries
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 _MISSING: Final[object] = object()
 
 
-def _pop_alias(params: dict[str, object], canonical: str, *aliases: str, default: object = _MISSING) -> object:
+def _pop_alias(params: dict[str, object], canonical: str, *aliases: str, default: object = _MISSING) -> Any:
     """Pop one canonical parameter or legacy alias from ``params``.
 
     Raises ``ValueError`` when multiple aliases are provided simultaneously so the

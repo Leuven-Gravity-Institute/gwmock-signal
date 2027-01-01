@@ -131,7 +131,7 @@ def draw_burst_injection_set(  # noqa: PLR0913
     count = math.floor((end_time - start_time) / interval)
     events = []
     for k in range(count):
-        family = dict(families[rng.integers(len(families))])
+        family = dict(families[int(rng.integers(len(families)))])
         model = family["burst_model"]
         event: dict[str, Any] = {
             "peak_time": start_time + (k + 0.5) * interval,

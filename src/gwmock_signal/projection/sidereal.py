@@ -92,6 +92,8 @@ from __future__ import annotations
 # of the cost of importing the projection, and only the GMST functions below need it.
 __lazy_modules__ = ["astropy.time"]
 
+from typing import Any, cast, overload
+
 import numpy as np
 from astropy.time import Time
 
@@ -207,11 +209,11 @@ def gmst_piecewise(
     """
     starts = np.atleast_1d(np.asarray(start_times, dtype=float))
     first = Time(starts, format="gps", scale="utc", location=(0, 0))
-    midnight = np.floor(first.utc.mjd)
+    midnight = np.floor(np.asarray(cast("Time", first.utc).mjd))
     # The next GMST_KINKS + 1 midnights, as offsets from each first sample: Time differences, not GPS
     # floats, which near 1e9 s would round to 1.2e-7 s.
     days = midnight[:, None] + 1.0 + np.arange(GMST_KINKS + 1)[None, :]
-    offsets = (Time(days, format="mjd", scale="utc") - first[:, None]).sec
+    offsets = np.asarray((Time(days, format="mjd", scale="utc") - first[:, None]).sec)
     bounds = np.concatenate([np.zeros((starts.size, 1)), offsets], axis=1)
     lengths = np.diff(bounds, axis=1)
     # Each piece's rate from two instants inside its UTC day, never at a midnight: an instant at a
@@ -233,7 +235,9 @@ def gmst_piecewise(
     # nine seconds of a UTC day that ends with one -- takes the next day's rate. The bend it then omits is
     # at most the change in rate times nine seconds, 3.2e-12 rad at the largest change measured, in a
     # window of nine seconds before each of the few leap seconds a decade.
-    day_length = (Time(midnight + 1.0, format="mjd", scale="utc") - Time(midnight, format="mjd", scale="utc")).sec
+    day_length = np.asarray(
+        (Time(midnight + 1.0, format="mjd", scale="utc") - Time(midnight, format="mjd", scale="utc")).sec
+    )
     short = (day_length > _SECONDS_PER_DAY + 0.5) & (lengths[:, 0] < 4.0 * _CHORD_MARGIN_SECONDS + 1.0)
     rates[short, 0] = rates[short, 1]
     # The value at the first sample, from the first piece's line rather than Astropy at the first sample
@@ -341,9 +345,33 @@ def precess_to_epoch(
 _PRECESSION_DIFFERENCE_SECONDS = 86400.0
 
 
+@overload
+def precessed_sky_anchor_and_rate(
+    right_ascension: float, declination: float, t_gps: float
+) -> tuple[tuple[float, float], tuple[float, float]]: ...
+
+
+@overload
+def precessed_sky_anchor_and_rate(
+    right_ascension: np.ndarray | float, declination: np.ndarray | float, t_gps: np.ndarray
+) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]: ...
+
+
+@overload
+def precessed_sky_anchor_and_rate(
+    right_ascension: np.ndarray, declination: np.ndarray | float, t_gps: float
+) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]: ...
+
+
+@overload
+def precessed_sky_anchor_and_rate(
+    right_ascension: float, declination: np.ndarray, t_gps: float
+) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]: ...
+
+
 def precessed_sky_anchor_and_rate(
     right_ascension: np.ndarray | float, declination: np.ndarray | float, t_gps: np.ndarray | float
-) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
+) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
     """Return the precessed sky position at *t_gps* and how fast it moves, in radians and rad/s.
 
     Precession is slow -- the position drifts about 3.5e-12 rad/s -- but it is *not* constant, and

@@ -21,7 +21,10 @@ compared name by name. Importing it requires ``lalsuite``.
 
 from __future__ import annotations
 
-import lal
+import importlib
+
+#: Imported by name: the module's SWIG wrapper tells a type checker nothing of what it holds.
+lal = importlib.import_module("lal")
 
 MSUN_SI = lal.MSUN_SI
 MTSUN_SI = lal.MTSUN_SI

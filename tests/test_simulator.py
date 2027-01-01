@@ -745,6 +745,29 @@ class TestTransientProjectionValidation:
                 minimum_frequency=20.0,
             )
 
+    def test_a_detector_object_without_a_name_is_refused(self):
+        """The projection refuses an entry that is neither a code nor has a name, after the waveform is made."""
+        generated = []
+
+        class _Stub(TransientSimulator):
+            @property
+            def required_params(self) -> frozenset[str]:
+                return frozenset()
+
+            def generate_polarizations(
+                self, params: dict, sampling_frequency: float, minimum_frequency: float
+            ) -> tuple:
+                del params, minimum_frequency
+                generated.append(True)
+                zeros = gwmock_signal.TimeSeries(np.zeros(8), t0=100.0, sample_rate=sampling_frequency)
+                return zeros, zeros
+
+        params = {"coa_time": 100.5, "right_ascension": 0.0, "declination": 0.0, "polarization_angle": 0.0}
+        for background in (None, {"H1": gwmock_signal.TimeSeries(np.zeros(8), t0=100.0, sample_rate=8.0)}):
+            with pytest.raises(AttributeError, match="has no attribute 'name'"):
+                _Stub().simulate(params, [object()], background, sampling_frequency=8.0, minimum_frequency=2.0)
+        assert len(generated) == 2
+
 
 class TestCBCSimulatorWrite:
     """Tests for CBCSimulator.write side effects and return value."""

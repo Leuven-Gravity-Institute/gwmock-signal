@@ -84,6 +84,17 @@ def test_the_components_add_up(tables):
     assert 0.0 < np.max(np.abs(parts[2])) < 2e-4  # the Sun's delay, tens of microseconds away from the Sun
 
 
+def test_no_component_means_no_delay_and_needs_no_table():
+    """With every part switched off the delay and its rate are zero, and the tables are never looked up."""
+    absent = solar_system.SolarSystemEphemeris(earth="/nonexistent/earth.dat", sun="/nonexistent/sun.dat")
+    times = 1.3e9 + np.linspace(0.0, 86400.0, 5)
+    with pytest.raises(FileNotFoundError):
+        solar_system.delay(times, 2.0, 0.4, absent)
+    value, rate = solar_system.delay(times, 2.0, 0.4, absent, roemer=False, einstein=False, shapiro=False)
+    np.testing.assert_array_equal(value, np.zeros(5))
+    np.testing.assert_array_equal(rate, np.zeros(5))
+
+
 def test_a_span_outside_the_tables_is_refused(tables):
     """The default tables cover 2000 to 2040; outside them the delay is refused, as LALPulsar refuses it."""
     del tables
@@ -113,6 +124,15 @@ def test_a_malformed_table_is_refused(tmp_path, body, message):
         handle.write(body)
     with pytest.raises(ValueError, match=message):
         solar_system.read_table.__wrapped__(str(path))
+
+
+def test_a_table_without_a_whole_header_is_refused(tmp_path):
+    """A file with fewer numbers than the header holds, or none at all, is refused by name."""
+    for body in ("", "# only a comment\n", "1.0e9 7200.0\n"):
+        table = tmp_path / "table.dat"
+        table.write_text(body, encoding="utf-8")
+        with pytest.raises(ValueError, match=r"table\.dat has no header"):
+            solar_system.read_table(str(table))
 
 
 def test_a_transient_keeps_only_how_the_delay_changes_and_it_is_the_earths_acceleration(tables):
@@ -259,6 +279,67 @@ def test_a_download_with_other_content_is_discarded_and_said_to_be_one(tmp_path,
     with pytest.raises(ValueError, match=r"just downloaded .* was discarded"):
         solar_system.resolve_table("sun00-40-DE405.dat.gz")
     assert list((tmp_path / "ephemeris").iterdir()) == []
+
+
+def test_a_downloaded_table_is_kept_and_found_again(tmp_path, monkeypatch):
+    """A standard table that is not in the cache is downloaded into it once; the next lookup reads the copy."""
+    import io
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GWMOCK_SIGNAL_CACHE_DIR", str(tmp_path))
+    requested = []
+
+    def urlopen(url, **_):
+        requested.append(url)
+        return io.BytesIO(b"a table")
+
+    monkeypatch.setattr(solar_system.urllib.request, "urlopen", urlopen)
+    name = "earth00-19-DE405.dat.gz"
+    assert name not in solar_system.RECORDED_SHA256
+    for _ in range(2):
+        found = solar_system.resolve_table(name)
+        assert found == tmp_path / "ephemeris" / name
+        assert found.read_bytes() == b"a table"
+    assert requested == [f"{solar_system.LALSUITE_EPHEMERIS_URL}/{name}"]
+    assert list((tmp_path / "ephemeris").iterdir()) == [found]
+
+
+def test_a_failed_download_names_the_cache_and_leaves_nothing(tmp_path, monkeypatch):
+    """Without the network the error says where to put the table, and no partial file stays behind."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GWMOCK_SIGNAL_CACHE_DIR", str(tmp_path))
+
+    def urlopen(*_, **__):
+        raise solar_system.urllib.error.URLError("no network")
+
+    monkeypatch.setattr(solar_system.urllib.request, "urlopen", urlopen)
+    with pytest.raises(
+        FileNotFoundError, match=r"could not be downloaded from .*no network.*copy it into that directory"
+    ):
+        solar_system.resolve_table("earth00-40-DE405.dat.gz")
+    assert list((tmp_path / "ephemeris").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("platform", "variables", "expected"),
+    [
+        ("linux", {}, "home/.cache/gwmock-signal/ephemeris"),
+        ("linux", {"XDG_CACHE_HOME": "xdg"}, "xdg/gwmock-signal/ephemeris"),
+        ("darwin", {"XDG_CACHE_HOME": "xdg"}, "home/Library/Caches/gwmock-signal/ephemeris"),
+        ("linux", {"GWMOCK_SIGNAL_CACHE_DIR": "own", "XDG_CACHE_HOME": "xdg"}, "own/ephemeris"),
+    ],
+)
+def test_the_cache_directory_follows_the_variables_and_the_platform(
+    tmp_path, monkeypatch, platform, variables, expected
+):
+    """The package's own variable comes first, then the platform's convention, whatever this machine sets."""
+    for name in ("GWMOCK_SIGNAL_CACHE_DIR", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, folder in variables.items():
+        monkeypatch.setenv(name, str(tmp_path / folder))
+    monkeypatch.setattr(solar_system.sys, "platform", platform)
+    monkeypatch.setattr(solar_system.Path, "home", lambda: tmp_path / "home")
+    assert solar_system.cache_directory() == tmp_path / expected
 
 
 def test_a_cache_that_cannot_be_written_is_reported_as_such(tmp_path, monkeypatch):

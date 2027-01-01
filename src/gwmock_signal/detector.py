@@ -26,13 +26,11 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 from types import ModuleType
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from gwmock_signal import _lalsuite
 from gwmock_signal._detector_table import lal_storage_precision
-
-if TYPE_CHECKING:
-    import lal
+from gwmock_signal._lalsuite import LALDetector
 
 #: What a missing ``lalsuite`` stops, as named in the error.
 _LAL_FEATURE = "Registering a CustomDetector with LAL's detector registry"
@@ -125,7 +123,7 @@ class CustomDetector:
 
     # Cache for the constructed LAL detector; not exposed as a public attribute.
     _lal_prefix: str = field(default="", init=False, repr=False, compare=False)
-    _lal_detector: lal.Detector | None = field(default=None, init=False, repr=False, compare=False)
+    _lal_detector: LALDetector | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate geodetic parameters on construction."""
@@ -193,7 +191,7 @@ class CustomDetector:
         )
         return lal_storage_precision(fields) if self.precision == "single" else fields
 
-    def to_lal(self) -> lal.Detector:
+    def to_lal(self) -> LALDetector:
         """Return a cached :class:`lal.Detector` for this geometry.
 
         The first call allocates a prefix if none was given, constructs a detector

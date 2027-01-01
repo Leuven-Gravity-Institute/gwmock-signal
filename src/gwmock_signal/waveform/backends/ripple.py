@@ -42,7 +42,8 @@ import importlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Final
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
@@ -71,7 +72,7 @@ _REQUIRED_RIPPLE_INTERFACE: Final[tuple[tuple[str, str], ...]] = (
 )
 
 
-def _optional_module(name: str) -> object | None:
+def _optional_module(name: str) -> ModuleType | None:
     """Import *name*, returning ``None`` if it is absent.
 
     Submodules are imported through this rather than inside the "is ripple installed?" try block.
@@ -124,13 +125,13 @@ def _require_ripple_interface(modules: Mapping[str, object]) -> None:
 
 
 def _build_ripple_waveform(
-    waveform_factory: object,
+    waveform_factory: Callable[..., Any],
     approximant: str,
     *,
     f_ref: float,
     options: Mapping[str, object],
     version: str = "unknown",
-) -> object:
+) -> Callable[..., Any]:
     """Construct a ripple waveform, adding context if the installed ripple refuses the arguments.
 
     ``_ALLOWED_WAVEFORM_ARGUMENTS`` is a static whitelist, and the ripple dependency is
@@ -267,9 +268,7 @@ def _next_smooth_even(minimum: int) -> int:
     return int(best if best is not None else smallest)
 
 
-def _cutoff_window(
-    frequencies: object, minimum_frequency: float, taper_fraction: float, array_module: object
-) -> object:
+def _cutoff_window(frequencies: Any, minimum_frequency: float, taper_fraction: float, array_module: Any) -> Any:
     """Return the amplitude window applied to the polarizations before the inverse transform.
 
     A hard mask when ``taper_fraction`` is zero, otherwise a raised cosine rising from 0 at
@@ -439,8 +438,9 @@ class RippleBackend(WaveformBackend):
             raise ImportError(_RIPPLE_IMPORT_ERROR) from exc
         # Not in the try above: a missing submodule means ripple is installed but *different*,
         # which is the guard's message to give, not "ripple is not installed".
-        self._conversions = _optional_module("ripplegw.conversions")
-        self._constants = _optional_module("ripplegw.constants")
+        # The guard below refuses a ripple without them.
+        self._conversions: Any = _optional_module("ripplegw.conversions")
+        self._constants: Any = _optional_module("ripplegw.constants")
         _require_ripple_interface(
             {
                 "ripplegw": self._ripplegw,

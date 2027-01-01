@@ -97,9 +97,10 @@ def builtin_arm_lengths() -> Mapping[str, tuple[float, float]]:
     LAL records each arm by the distance from the vertex to its midpoint, so an arm is twice that.
     Zero where LAL records none, as for its resonant-bar detectors, which have no arms.
     """
+    x_arm, y_arm = ARM_FIELDS
     table = json.loads(files("gwmock_signal.data").joinpath("lal_detectors.json").read_text())
     return MappingProxyType(
-        {code: tuple(2.0 * float(entry[field]) for field in ARM_FIELDS) for code, entry in table.items()}
+        {code: (2.0 * float(entry[x_arm]), 2.0 * float(entry[y_arm])) for code, entry in table.items()}
     )
 
 

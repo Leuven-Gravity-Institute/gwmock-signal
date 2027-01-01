@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from gwmock_signal.projection import finite_arm, kernels, solar_system
 from gwmock_signal.projection.resampling import (
@@ -58,8 +58,13 @@ from gwmock_signal.projection.sidereal import GMST_KINKS
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    import numpy as np
     from jax import Array
     from jax.typing import ArrayLike
+
+    #: An array, traced or not, used as a row of values. ``ArrayLike`` also allows Python's numbers, which
+    #: cannot be indexed. The type does not say that the array has one dimension.
+    type _Row = Array | np.ndarray
 
 #: Samples a CPU projects at a time (:func:`_by_sample`).
 _CPU_BLOCK_SAMPLES = 2**14
@@ -512,7 +517,7 @@ def _read_polarizations(  # noqa: PLR0913 -- the series, the positions and the k
 
 
 def _sidereal_angle(
-    offsets: ArrayLike, gmst_start: ArrayLike, gmst_rate: ArrayLike, gmst_kinks: tuple[ArrayLike, ArrayLike] | None
+    offsets: Array, gmst_start: ArrayLike, gmst_rate: ArrayLike, gmst_kinks: tuple[Array, Array] | None
 ) -> Array:
     """Return GMST at ``offsets`` seconds after the first sample.
 
@@ -522,7 +527,7 @@ def _sidereal_angle(
     """
     import jax.numpy as jnp  # noqa: PLC0415 — optional [jax] dep, kept out of module import
 
-    angle = gmst_start + gmst_rate * offsets
+    angle = cast("Array", gmst_start + gmst_rate * offsets)
     if gmst_kinks is not None:
         kinks, changes = gmst_kinks
         for k in range(GMST_KINKS):
@@ -572,7 +577,7 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
     arms: ArrayLike | None = None,
     arm_lengths: tuple[float, float] | None = None,
     solar: SolarArguments | None = None,
-    gmst_kinks: tuple[ArrayLike, ArrayLike] | None = None,
+    gmst_kinks: tuple[Array, Array] | None = None,
 ) -> Array:
     """Project time-domain polarizations with a time-dependent antenna pattern.
 
@@ -758,6 +763,8 @@ def project_polarizations_td_rotating(  # noqa: PLR0913
     if arms is None:
         return _by_sample(lambda numbers: strain_at(numbers, location, None, 0), n_samples)[0]
 
+    if arm_lengths is None:
+        raise ValueError("arms needs arm_lengths, the two arms' lengths in metres.")
     # The response terms, as on the host: each arm at its midpoint.
     arms = jnp.asarray(arms, dtype=jnp.float64)
     strain = jnp.zeros(n_samples)
@@ -801,7 +808,7 @@ class SolarArguments:
     arrays: tuple
     components: tuple[bool, bool, bool]
     start_offset: ArrayLike
-    absorbed: ArrayLike | None
+    absorbed: _Row | None
     offset_samples: ArrayLike = 0
 
     def delay(self, sample_offsets: ArrayLike) -> Array:
