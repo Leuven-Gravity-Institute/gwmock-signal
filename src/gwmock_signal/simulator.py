@@ -217,7 +217,8 @@ class TransientSimulator(GWSimulator):
     Subclasses must implement ``generate_polarizations`` and ``required_params``.
     """
 
-    #: Set by each subclass's ``__init__``; :meth:`register_waveform_model` checks that it was.
+    #: Set by the ``__init__`` of a subclass that takes waveform models; :meth:`register_waveform_model`
+    #: refuses a subclass that does not set it.
     _waveform_factory: WaveformFactory
 
     def polarizations_tapered(self, params: Mapping[str, Any], sampling_frequency: float) -> bool:

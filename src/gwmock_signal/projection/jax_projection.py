@@ -62,7 +62,8 @@ if TYPE_CHECKING:
     from jax import Array
     from jax.typing import ArrayLike
 
-    #: A one-dimensional array, traced or not: unlike ``ArrayLike`` never a scalar, so it can be indexed.
+    #: An array, traced or not, used as a row of values. ``ArrayLike`` also allows Python's numbers, which
+    #: cannot be indexed. The type does not say that the array has one dimension.
     type _Row = Array | np.ndarray
 
 #: Samples a CPU projects at a time (:func:`_by_sample`).
