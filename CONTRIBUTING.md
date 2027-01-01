@@ -71,6 +71,58 @@ submitting a pull request—this guide will help you get started.
     uv run pytest
     ```
 
+    A pull request is also judged by [suiteguard](https://github.com/isaac-cf-wong/suiteguard),
+    with the rules and the tests as they are on `main` (`.github/workflows/suiteguard.yml`; settings
+    under `[tool.suiteguard]` in `pyproject.toml`). It has three checks:
+
+    - **suiteguard (base-tests)** runs `main`'s copy of `tests/` against the pull request's code,
+      plus any test files the pull request adds. Every test that passes on `main` must also pass
+      against the pull request; being skipped or not running at all counts as a failure. Editing or
+      deleting a test in the pull request therefore does not change the tests that judge it, and a
+      `conftest.py` added by the pull request is not used.
+    - **suiteguard (coverage)** runs the pull request's own tests and compares each source file's
+      line and branch coverage with its entry in `tests/coverage_baseline.json`. The coverage must
+      equal the entry: a file whose coverage fell fails, and a file whose coverage rose needs its
+      entry raised in the same pull request, so that the gain is kept. A new source file needs at
+      least 95% line and branch coverage. A run in which any test fails fails the check. When it
+      fails, its log shows the baseline it measured.
+    - **suiteguard (spec)** compares the pull request with `main` and lists the ways it finds in which
+      it weakens the checks: a removed test or assertion, an added skip, a loosened tolerance, a
+      changed checker setting, and so on. Any change to the code of the test files that the default
+      run leaves out as a whole (`checkers` in the settings) counts too, since the other two checks
+      do not run them. Each must be declared in the spec-change record (`tests/spec_changes.toml`),
+      in a pull request that changes no code. Two kinds of change may come with code once they are
+      declared, since they often cannot be split from it: an added suppression comment (such as
+      `# noqa`) and an added skip.
+
+    base-tests and coverage install every extra, so they also run the tests that need JAX, PyCBC or
+    `gwmock-noise`. They do not run the tests marked `integration`. This command runs the same tests:
+
+    ```shell
+    uv run --all-extras pytest -n 4
+    ```
+
+    To change behaviour that existing tests pin down, use two pull requests:
+
+    1. A pull request that changes no code under `src/` or `scripts/` (comments aside): it loosens or removes the
+       assertions or tests that pin the old behaviour, and adds one entry per change, with its
+       reason, to the spec-change record. If that lowers the coverage of a source file, lower its
+       entry in `tests/coverage_baseline.json` too, and declare that as well.
+    2. A pull request that changes the code and adds tests for the new behaviour.
+
+    An entry names the item exactly as the check prints it, and entries already on `main` are never
+    edited or removed:
+
+    ```toml
+    [[change]]
+    item = "assert-removed: tests/test_simulator.py::test_name"
+    reason = "Why the assertion no longer holds, and which test pins the new rule."
+    ```
+
+    The reference of the [spec check](https://isaac-cf-wong.com/suiteguard/api/spec_check/) describes
+    every kind of item, how changed calls and their tolerances are compared, and what the check
+    cannot see.
+
 8. Open a Pull Request
 
     Clearly describe the motivation and scope of your change. Link it to the relevant issue if applicable.

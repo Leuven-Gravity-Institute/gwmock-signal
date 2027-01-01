@@ -1,0 +1,254 @@
+{
+    "src/gwmock_signal/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/__main__.py": {
+        "branches": 50.0,
+        "lines": 50.0
+    },
+    "src/gwmock_signal/_detector_table.py": {
+        "branches": 75.0,
+        "lines": 97.05
+    },
+    "src/gwmock_signal/_lalsuite.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/burst/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/burst/injection_set.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/burst/simulator.py": {
+        "branches": 88.46,
+        "lines": 96.42
+    },
+    "src/gwmock_signal/burst/waveforms.py": {
+        "branches": 91.66,
+        "lines": 98.24
+    },
+    "src/gwmock_signal/cli/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/cli/inject.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/cli/main.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/constants/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/constants/_builtin.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/constants/_lal.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/continuous/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/continuous/simulator.py": {
+        "branches": 88.09,
+        "lines": 95.76
+    },
+    "src/gwmock_signal/data/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/data/detectors/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/detector.py": {
+        "branches": 89.13,
+        "lines": 95.41
+    },
+    "src/gwmock_signal/injection/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/injection/core.py": {
+        "branches": 90.9,
+        "lines": 93.44
+    },
+    "src/gwmock_signal/io/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/io/hdf5.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/io/interferometer_format.py": {
+        "branches": 83.33,
+        "lines": 85.71
+    },
+    "src/gwmock_signal/jax_batch.py": {
+        "branches": 95.08,
+        "lines": 98.06
+    },
+    "src/gwmock_signal/multichannel/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/multichannel/stack.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/network.py": {
+        "branches": 88.0,
+        "lines": 95.34
+    },
+    "src/gwmock_signal/pipeline.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/projection/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/projection/effects.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/projection/finite_arm.py": {
+        "branches": 97.22,
+        "lines": 99.44
+    },
+    "src/gwmock_signal/projection/geometry.py": {
+        "branches": 100.0,
+        "lines": 97.1
+    },
+    "src/gwmock_signal/projection/jax_projection.py": {
+        "branches": 96.87,
+        "lines": 99.5
+    },
+    "src/gwmock_signal/projection/kernels.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/projection/network.py": {
+        "branches": 97.87,
+        "lines": 99.31
+    },
+    "src/gwmock_signal/projection/resampling.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/projection/sidereal.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/projection/solar_system.py": {
+        "branches": 88.0,
+        "lines": 96.21
+    },
+    "src/gwmock_signal/registry.py": {
+        "branches": 62.5,
+        "lines": 91.66
+    },
+    "src/gwmock_signal/sampling_grid.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/simulator.py": {
+        "branches": 84.09,
+        "lines": 93.0
+    },
+    "src/gwmock_signal/snr/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/snr/_network.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/snr/_pycbc.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/stochastic/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/stochastic/overlap.py": {
+        "branches": 63.63,
+        "lines": 84.31
+    },
+    "src/gwmock_signal/stochastic/simulator.py": {
+        "branches": 60.0,
+        "lines": 84.41
+    },
+    "src/gwmock_signal/stochastic/spectrum.py": {
+        "branches": 50.0,
+        "lines": 90.32
+    },
+    "src/gwmock_signal/timeseries.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/utils/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/utils/log.py": {
+        "branches": 0.0,
+        "lines": 17.64
+    },
+    "src/gwmock_signal/version.py": {
+        "branches": 100.0,
+        "lines": 66.66
+    },
+    "src/gwmock_signal/waveform/__init__.py": {
+        "branches": 50.0,
+        "lines": 90.9
+    },
+    "src/gwmock_signal/waveform/backends/__init__.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/waveform/backends/base.py": {
+        "branches": 83.33,
+        "lines": 96.55
+    },
+    "src/gwmock_signal/waveform/backends/conditioning.py": {
+        "branches": 75.0,
+        "lines": 91.37
+    },
+    "src/gwmock_signal/waveform/backends/gwsignal.py": {
+        "branches": 100.0,
+        "lines": 100.0
+    },
+    "src/gwmock_signal/waveform/backends/lal.py": {
+        "branches": 94.79,
+        "lines": 97.81
+    },
+    "src/gwmock_signal/waveform/backends/pycbc.py": {
+        "branches": 100.0,
+        "lines": 97.36
+    },
+    "src/gwmock_signal/waveform/backends/ripple.py": {
+        "branches": 87.8,
+        "lines": 96.66
+    },
+    "src/gwmock_signal/waveform/factory.py": {
+        "branches": 86.95,
+        "lines": 94.33
+    },
+    "src/gwmock_signal/waveform/pycbc_wrapper.py": {
+        "branches": 50.0,
+        "lines": 84.61
+    }
+}
