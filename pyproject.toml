@@ -87,6 +87,7 @@ dev = [
   "pytest-github-actions-annotate-failures>=0.4.3",
   "mutmut>=3.10.0",
   "pytest-xdist>=3.9.0",
+  "pyright==1.1.414",
 ]
 docs = ["zensical>=0.1.8", "mkdocstrings-python>=2.0.12"]
 build = ["hatch>=1.18.2"]
@@ -123,7 +124,13 @@ include_namespace_packages = true
 src = ["src", "scripts"]
 tests = ["tests"]
 record = "tests/spec_changes.toml"
-settings = ["tool.pytest", "tool.coverage", "tool.ruff", "tool.mutmut"]
+settings = [
+  "tool.pytest",
+  "tool.coverage",
+  "tool.ruff",
+  "tool.pyright",
+  "tool.mutmut",
+]
 # The first three are the defaults of suiteguard; then the settings of the other linters.
 files = [
   ".pre-commit-config.yaml",
@@ -218,6 +225,47 @@ pytest_add_cli_args = [
 # the next in-process pytest run then re-imports numpy and dies with
 # "ImportError: cannot load module more than once per process", because a C extension cannot be
 # initialised twice in one interpreter.
+
+[tool.pyright]
+# The package's imports are looked up in the environment, so every extra has to be installed.
+include = ["src/gwmock_signal"]
+# The oldest supported Python.
+pythonVersion = "3.13"
+# Every file passes the default mode. These pass strict mode too. A new file that can pass it is added here in a pull request
+# of its own, after the one that brings the code: any change to this list has to be declared.
+strict = [
+  "src/gwmock_signal/__main__.py",
+  "src/gwmock_signal/_detector_table.py",
+  "src/gwmock_signal/_lalsuite.py",
+  "src/gwmock_signal/burst/__init__.py",
+  "src/gwmock_signal/burst/waveforms.py",
+  "src/gwmock_signal/cli/__init__.py",
+  "src/gwmock_signal/cli/inject.py",
+  "src/gwmock_signal/cli/main.py",
+  "src/gwmock_signal/constants/__init__.py",
+  "src/gwmock_signal/constants/_builtin.py",
+  "src/gwmock_signal/constants/_lal.py",
+  "src/gwmock_signal/continuous/__init__.py",
+  "src/gwmock_signal/data/__init__.py",
+  "src/gwmock_signal/data/detectors/__init__.py",
+  "src/gwmock_signal/detector.py",
+  "src/gwmock_signal/injection/__init__.py",
+  "src/gwmock_signal/io/__init__.py",
+  "src/gwmock_signal/io/interferometer_format.py",
+  "src/gwmock_signal/multichannel/__init__.py",
+  "src/gwmock_signal/projection/__init__.py",
+  "src/gwmock_signal/projection/effects.py",
+  "src/gwmock_signal/snr/__init__.py",
+  "src/gwmock_signal/stochastic/__init__.py",
+  "src/gwmock_signal/stochastic/spectrum.py",
+  "src/gwmock_signal/utils/__init__.py",
+  "src/gwmock_signal/utils/log.py",
+  "src/gwmock_signal/version.py",
+  "src/gwmock_signal/waveform/backends/__init__.py",
+  "src/gwmock_signal/waveform/backends/conditioning.py",
+  "src/gwmock_signal/waveform/factory.py",
+  "src/gwmock_signal/waveform/pycbc_wrapper.py",
+]
 
 [tool.ruff]
 line-length = 120 # Matches Black's default

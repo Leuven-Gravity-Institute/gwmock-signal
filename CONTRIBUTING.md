@@ -51,6 +51,21 @@ submitting a pull request—this guide will help you get started.
 
     This ensures checks like code formatting, linting, and basic hygiene run automatically when you commit.
 
+    Types are checked with [pyright](https://microsoft.github.io/pyright/), in CI for every pull
+    request and by a commit hook. It needs the packages of every extra, which are not all available
+    for Python 3.15, so this command uses an environment of its own:
+
+    ```shell
+    uv run --isolated --frozen --python 3.13 --all-extras pyright
+    ```
+
+    Every file must pass pyright's default mode. The files listed under `strict` in `[tool.pyright]`
+    (`pyproject.toml`) must also pass its strict mode. A new file that can pass it belongs on that
+    list. Any change to the list has to be declared (see `suiteguard (spec)` below), so add the file in
+    a pull request of its own after the one that brings the code. A comment that silences pyright, such as
+    `# pyright: ignore`, `# pyright: basic` or `# type: ignore`, has to be declared too, and
+    `typing.no_type_check` and stub files (`.pyi`) are not allowed.
+
 5. Create a New Branch
 
     Give it a meaningful name like fix-typo-in-docs or feature-add-summary-option.
