@@ -545,8 +545,7 @@ def evaluate_arrays(arrays: tuple[Any, ...], components: tuple[bool, bool, bool]
     roemer, einstein, shapiro = components
     source = xp.asarray(source)
     total = xp.zeros_like(since_epoch)
-    if roemer or shapiro:
-        earth_position = _table_position(earth, since_epoch, xp)
+    earth_position: Any = _table_position(earth, since_epoch, xp) if roemer or shapiro else None
     if roemer:
         total = total + _dot3(earth_position, source)
     if einstein:

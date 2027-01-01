@@ -525,7 +525,7 @@ def _project_rotating_on_device(  # noqa: PLR0913
             absorbed,
             float(timing.offset_samples),
         )
-    lengths = {name: tuple(float(length) for length in value) for name, value in (arm_lengths or {}).items()}
+    lengths = {name: (float(x_arm), float(y_arm)) for name, (x_arm, y_arm) in (arm_lengths or {}).items()}
 
     strains: dict[str, TimeSeries] = {}
     for name, prefix in detectors:
@@ -536,7 +536,11 @@ def _project_rotating_on_device(  # noqa: PLR0913
         require_terrestrial_location(location, name=f"location of {prefix}")
         arm_length = lengths.get(name) if arm_lengths is not None else None
         terms = _response_terms(prefix, arm_length, sampling_frequency)
-        arms = np.stack([term.arm for term in terms]) if arm_length is not None else np.zeros((2, 3))
+        arms = (
+            np.stack([term.arm for term in terms if term.arm is not None])
+            if arm_length is not None
+            else np.zeros((2, 3))
+        )
         compiled = _compiled_rotating_projection(
             sampling_frequency,
             len(hp_vals),
@@ -751,7 +755,7 @@ class _ResponseTerm:
     tensor: np.ndarray
     location: np.ndarray
     arm: np.ndarray | None = None
-    length: float | None = None
+    length: float = 0.0
 
 
 def _response_terms(
@@ -1199,6 +1203,8 @@ def _project_on_host(  # noqa: PLR0913
     dt = hp.dt
     offset = 0 if timing is None else timing.offset_samples
 
+    # Each branch defines how one response term reads the polarizations, from its pattern and the delay
+    # from the geocentre to its point.
     if earth_rotation:
         # What the kernel reads, prepared once for every detector.
         pad, factor, hp_read, hc_read = _kernel_input(
@@ -1216,20 +1222,86 @@ def _project_on_host(  # noqa: PLR0913
         # where the strain is steepest. Apart, the delay keeps its own precision. On an oversampled series
         # both scale by the factor, exactly.
         index = factor * (pad + np.arange(len(time_array), dtype=np.int64) - offset)
-        if timing is not None:
-            # Each sample's time since the delay model's epoch, from offsets rather than GPS times.
-            since_epoch = (float(time_array[0]) - timing.model.epoch) + np.arange(len(time_array)) * dt
+        # The timing with each sample's time since the delay model's epoch, from offsets rather than GPS times.
+        timed = (
+            None
+            if timing is None
+            else (timing, (float(time_array[0]) - timing.model.epoch) + np.arange(len(time_array)) * dt)
+        )
         # Half a sample after each sample, for the finite arms' residual of a tapered signal.
         midway_sky = (
             _midway_sky(sky[0], sky_line, precession_offsets + 0.5 * dt)
             if tapered and arm_lengths is not None
             else None
         )
+
+        def read(term: _ResponseTerm, f_plus: np.ndarray, f_cross: np.ndarray, site: np.ndarray) -> np.ndarray:
+            shift = -site / dt - lattice_shift
+            if timed is not None:
+                solar, since_epoch = timed
+                shift = shift + solar.delay(since_epoch - site) / dt
+            # Resample at the signal time with the shared band-limited kernel, gathered from a
+            # zero-padded copy for the same reason as the device path -- taps reaching past either end
+            # must read zero rather than clamping to and repeating the endpoint -- and with the same
+            # padding, or the two paths disagree at the edges by the difference in padding alone.
+            hp_shifted, hc_shifted = (
+                resample_uniform_sinc(series, index, fraction=factor * shift, taps=sinc_taps, beta=kaiser_beta)
+                for series in (hp_read, hc_read)
+            )
+            part = f_plus * hp_shifted + f_cross * hc_shifted
+            if term.arm is None:
+                return part
+            # mu = cos(arm, source): the delay of a point one metre along the arm, in units of 1 / c.
+            alignment = -SPEED_OF_LIGHT_M_S * time_delay_from_geocenter(term.arm, *sky, xp=np)
+            midway = (
+                None
+                if midway_sky is None
+                else _midway_arm_reading(
+                    term,
+                    midway_sky,
+                    (hp_read, hc_read),
+                    index + factor // 2,
+                    factor=factor,
+                    sample_rate=hp.sample_rate,
+                    lattice_shift=lattice_shift,
+                    timing=None if timed is None else (timed[0], timed[1] + 0.5 * dt),
+                    polarization_angle=polarization_angle,
+                    taps=sinc_taps,
+                    beta=kaiser_beta,
+                )
+            )
+            return finite_arm.apply_residual(
+                part,
+                alignment,
+                arm_length_m=term.length,
+                sample_rate=hp.sample_rate,
+                tapered=tapered,
+                taps=sinc_taps,
+                beta=kaiser_beta,
+                midway=midway,
+            )
+
     else:
         # Precomputed once for the exact frequency-domain shift.
         spectra = (np.fft.rfft(hp_vals), np.fft.rfft(hc_vals))
         frequencies = np.fft.rfftfreq(n_samples, d=dt)
         sky = (_gmst_accurate(reference_time), right_ascension, declination)
+
+        def read(term: _ResponseTerm, f_plus: np.ndarray, f_cross: np.ndarray, site: np.ndarray) -> np.ndarray:
+            delay = site + lattice_shift * dt
+            if timing is not None:
+                # Held at the reference time, as the pattern and the site delay are on this branch.
+                delay = delay - float(timing.delay(np.array([reference_time - timing.model.epoch]))[0])
+            # Exact FD phase shift: h(t-τ) <-> H(f)·exp(-2πifτ). Circular, which is negligible for
+            # tapered polarizations (tested in test suite).
+            transfer = np.exp(-2j * np.pi * frequencies * delay)
+            if term.arm is not None:
+                alignment = -SPEED_OF_LIGHT_M_S * float(time_delay_from_geocenter(term.arm, *sky, xp=np))
+                transfer = transfer * finite_arm_residual(
+                    frequencies * (term.length / SPEED_OF_LIGHT_M_S), alignment, xp=np
+                )
+            hp_shifted, hc_shifted = (np.fft.irfft(spectrum * transfer, n=n_samples) for spectrum in spectra)
+            return f_plus * hp_shifted + f_cross * hc_shifted
 
     strains: dict[str, TimeSeries] = {}
     for name, prefix in detectors:
@@ -1241,65 +1313,7 @@ def _project_on_host(  # noqa: PLR0913
             # coordinates; LALSuite and the bilby-x-g frequency-domain implementation both use a single
             # consistent coordinate.
             site = time_delay_from_geocenter(term.location, *sky, xp=np)
-            if earth_rotation:
-                shift = -site / dt - lattice_shift
-                if timing is not None:
-                    shift = shift + timing.delay(since_epoch - site) / dt
-                # Resample at the signal time with the shared band-limited kernel, gathered from a
-                # zero-padded copy for the same reason as the device path -- taps reaching past either end
-                # must read zero rather than clamping to and repeating the endpoint -- and with the same
-                # padding, or the two paths disagree at the edges by the difference in padding alone.
-                hp_shifted, hc_shifted = (
-                    resample_uniform_sinc(series, index, fraction=factor * shift, taps=sinc_taps, beta=kaiser_beta)
-                    for series in (hp_read, hc_read)
-                )
-                part = f_plus * hp_shifted + f_cross * hc_shifted
-                if term.arm is not None:
-                    # mu = cos(arm, source): the delay of a point one metre along the arm, in units of 1 / c.
-                    alignment = -SPEED_OF_LIGHT_M_S * time_delay_from_geocenter(term.arm, *sky, xp=np)
-                    midway = (
-                        _midway_arm_reading(
-                            term,
-                            midway_sky,
-                            (hp_read, hc_read),
-                            index + factor // 2,
-                            factor=factor,
-                            sample_rate=hp.sample_rate,
-                            lattice_shift=lattice_shift,
-                            timing=None if timing is None else (timing, since_epoch + 0.5 * dt),
-                            polarization_angle=polarization_angle,
-                            taps=sinc_taps,
-                            beta=kaiser_beta,
-                        )
-                        if tapered
-                        else None
-                    )
-                    part = finite_arm.apply_residual(
-                        part,
-                        alignment,
-                        arm_length_m=term.length,
-                        sample_rate=hp.sample_rate,
-                        tapered=tapered,
-                        taps=sinc_taps,
-                        beta=kaiser_beta,
-                        midway=midway,
-                    )
-            else:
-                delay = site + lattice_shift * dt
-                if timing is not None:
-                    # Held at the reference time, as the pattern and the site delay are on this branch.
-                    delay = delay - float(timing.delay(np.array([reference_time - timing.model.epoch]))[0])
-                # Exact FD phase shift: h(t-τ) <-> H(f)·exp(-2πifτ). Circular, which is negligible for
-                # tapered polarizations (tested in test suite).
-                transfer = np.exp(-2j * np.pi * frequencies * delay)
-                if term.arm is not None:
-                    alignment = -SPEED_OF_LIGHT_M_S * float(time_delay_from_geocenter(term.arm, *sky, xp=np))
-                    transfer = transfer * finite_arm_residual(
-                        frequencies * (term.length / SPEED_OF_LIGHT_M_S), alignment, xp=np
-                    )
-                hp_shifted, hc_shifted = (np.fft.irfft(spectrum * transfer, n=n_samples) for spectrum in spectra)
-                part = f_plus * hp_shifted + f_cross * hc_shifted
-            response = response + term.sign * part
+            response = response + term.sign * read(term, f_plus, f_cross, site)
 
         strains[name] = TimeSeries(
             response,

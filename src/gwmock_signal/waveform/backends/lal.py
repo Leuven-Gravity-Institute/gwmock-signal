@@ -840,7 +840,7 @@ class LALSimulationBackend(WaveformBackend):
                 threshold it reads is not 0 (:data:`_WINDOW_MULTIBANDING`), the window is empty, or the
                 approximant's masses would need rescaling.
         """
-        refusal = window_refusal(approximant, dict(params).get("waveform_arguments"))
+        refusal = window_refusal(approximant, _pop_alias(dict(params), "waveform_arguments", default=None))
         if refusal is not None:
             raise ValueError(refusal)
         start, end = float(window[0]), float(window[1])

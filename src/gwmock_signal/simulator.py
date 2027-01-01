@@ -21,7 +21,7 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
 
@@ -98,10 +98,10 @@ def _normalize_registered_waveform_output(
 
 def _wrap_registered_waveform_callable(
     factory: Callable[..., RegisteredWaveformOutput],
-) -> Callable[..., dict[str, TimeSeries]]:
+) -> Callable[..., dict[str, TimeSeries | gwpy.timeseries.TimeSeries]]:
     """Adapt one registered callable to the factory's ``{"plus", "cross"}`` contract."""
 
-    def _call_registered_waveform(**kwargs: Any) -> dict[str, TimeSeries]:
+    def _call_registered_waveform(**kwargs: Any) -> dict[str, TimeSeries | gwpy.timeseries.TimeSeries]:
         return _normalize_registered_waveform_output(factory(**kwargs))
 
     return _call_registered_waveform
@@ -216,6 +216,9 @@ class TransientSimulator(GWSimulator):
     waveform generators without poking private ``WaveformFactory`` attributes.
     Subclasses must implement ``generate_polarizations`` and ``required_params``.
     """
+
+    #: Set by each subclass's ``__init__``; :meth:`register_waveform_model` checks that it was.
+    _waveform_factory: WaveformFactory
 
     def polarizations_tapered(self, params: Mapping[str, Any], sampling_frequency: float) -> bool:
         """Whether the polarizations generated for *params* at *sampling_frequency* fall smoothly to zero at both ends.
@@ -445,7 +448,7 @@ class TransientSimulator(GWSimulator):
                 "TransientSimulator subclasses must initialize _waveform_factory before registering waveform models."
             )
 
-        registered_factories = self.__dict__.setdefault("_registered_waveform_models", {})
+        registered_factories = vars(self).setdefault("_registered_waveform_models", {})
         if name in registered_factories:
             if registered_factories[name] == factory:
                 return
@@ -564,7 +567,7 @@ class TransientSimulator(GWSimulator):
             raise ValueError(f"Missing required parameters: {sorted(missing_projection)}")
 
         # Normalise detector entries so dict lookups use plain string keys.
-        str_names: list[str] = [d.name if hasattr(d, "name") and not isinstance(d, str) else d for d in detector_names]
+        str_names: list[str] = [d if isinstance(d, str) else d.name for d in detector_names]
 
         resolved_effects = _resolve_effects(
             effects,
@@ -905,6 +908,14 @@ class _WindowPieces:
 _SOLAR_RESIDUAL_PER_SECOND_SQUARED = 1.0e-11
 
 
+@overload
+def _projected_duration(buffer_duration: float, sampling_frequency: float) -> float: ...
+
+
+@overload
+def _projected_duration(buffer_duration: float | None, sampling_frequency: float) -> float | None: ...
+
+
 def _projected_duration(buffer_duration: float | None, sampling_frequency: float) -> float | None:
     """Extend a polarization-buffer duration by the padding projection adds at that end.
 
@@ -930,7 +941,9 @@ def _with_mode_array_read(params: Mapping[str, Any]) -> Mapping[str, Any]:
     harmonics.
     """
     arguments = params.get("waveform_arguments")
-    modes = arguments.get("ModeArray") if isinstance(arguments, Mapping) else None
+    if not isinstance(arguments, Mapping):
+        return params
+    modes = arguments.get("ModeArray")
     if modes is None or isinstance(modes, (tuple, list)):
         return params
     try:

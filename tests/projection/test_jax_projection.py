@@ -15,6 +15,7 @@ from gwmock_signal.projection.jax_projection import (  # noqa: E402
     antenna_pattern,
     gmst_rad,
     project_polarizations_fd,
+    project_polarizations_td_rotating,
     time_delay_from_geocenter,
 )
 from gwmock_signal.projection.network import (  # noqa: E402
@@ -947,3 +948,26 @@ def test_device_projection_matches_host_across_a_utc_midnight() -> None:
     for name in ("E1", "E2", "E3"):
         difference = np.abs(np.asarray(device[name].data) - np.asarray(host[name].data))
         assert np.max(difference) < 1e-12 * peak, name
+
+
+def test_arms_without_their_lengths_are_refused() -> None:
+    """The finite-arm response needs the arms' lengths beside their directions, and says so."""
+    response, location = reconstructed_geometry("H1")
+    series = np.zeros(64)
+    with pytest.raises(ValueError, match="arms needs arm_lengths"):
+        project_polarizations_td_rotating(
+            series,
+            series,
+            response=response,
+            location=location,
+            sampling_frequency=64.0,
+            n_samples=64,
+            right_ascension=0.0,
+            declination=0.0,
+            right_ascension_rate=0.0,
+            declination_rate=0.0,
+            polarization_angle=0.0,
+            gmst_start=0.0,
+            gmst_rate=7.3e-5,
+            arms=np.eye(3)[:2],
+        )

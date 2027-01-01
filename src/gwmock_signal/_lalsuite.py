@@ -30,6 +30,10 @@ from __future__ import annotations
 import importlib
 import sys
 from types import ModuleType
+from typing import Any
+
+#: A ``lal.Detector``. LAL's modules are SWIG wrappers, of whose contents a type checker knows nothing.
+type LALDetector = Any
 
 
 def missing_lalsuite_message(feature: str) -> str:

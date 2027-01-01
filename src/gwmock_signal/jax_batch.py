@@ -520,9 +520,9 @@ class _EventSky:
         declination: Likewise.
         right_ascension_rate: How fast it moves, radians per second; zero without precession.
         declination_rate: Likewise.
-        models: Each event's :class:`~gwmock_signal.projection.solar_system.DelayModel`, ``None`` without
-            the solar-system delays.
-        absorbed: Each event's ``(coalescence less the model's epoch, delay, rate)`` there.
+        delays: ``None`` without the solar-system delays, else ``(models, absorbed)``: each event's
+            :class:`~gwmock_signal.projection.solar_system.DelayModel`, and its
+            ``(coalescence less the model's epoch, delay, rate)`` there.
         padded_start: Each event's first padded sample, GPS.
     """
 
@@ -530,26 +530,30 @@ class _EventSky:
     declination: np.ndarray
     right_ascension_rate: np.ndarray
     declination_rate: np.ndarray
-    models: list[solar_system.DelayModel] | None
-    absorbed: np.ndarray | None
+    delays: tuple[list[solar_system.DelayModel], np.ndarray] | None
     padded_start: np.ndarray
 
     @property
     def solar(self) -> tuple | None:
         """Return ``(components, stacked arrays, start offsets, absorbed)`` for the rotating kernel."""
-        if self.models is None:
+        if self.delays is None:
             return None
-        arrays = tuple(np.stack(parts) for parts in zip(*(model.arrays() for model in self.models), strict=True))
-        offsets = self.padded_start - np.array([model.epoch for model in self.models])
-        return self.models[0].components, arrays, offsets, self.absorbed
+        models, absorbed = self.delays
+        arrays = tuple(np.stack(parts) for parts in zip(*(model.arrays() for model in models), strict=True))
+        offsets = self.padded_start - np.array([model.epoch for model in models])
+        return models[0].components, arrays, offsets, absorbed
 
-    def solar_delay_at(self, gps: np.ndarray) -> np.ndarray:
-        """Return each event's solar-system delay at its own GPS time, with its coalescence values absorbed."""
-        delays = []
-        for model, absorbed, time in zip(self.models, self.absorbed, np.atleast_1d(gps), strict=True):
-            since = np.array([time - model.epoch])
-            delays.append(float(model.evaluate(since)[0]) - absorbed[1] - absorbed[2] * (since[0] - absorbed[0]))
-        return np.asarray(delays)
+
+def _solar_delay_at(delays: tuple[list[solar_system.DelayModel], np.ndarray], gps: np.ndarray) -> np.ndarray:
+    """Return each event's solar-system delay at its own GPS time, with its coalescence values absorbed.
+
+    ``delays`` is :attr:`_EventSky.delays`.
+    """
+    values = []
+    for model, absorbed, time in zip(*delays, np.atleast_1d(gps), strict=True):
+        since = np.array([time - model.epoch])
+        values.append(float(model.evaluate(since)[0]) - absorbed[1] - absorbed[2] * (since[0] - absorbed[0]))
+    return np.asarray(values)
 
 
 def _event_sky(  # noqa: PLR0913
@@ -587,7 +591,7 @@ def _event_sky(  # noqa: PLR0913
         anchor = np.stack([right_ascension, declination], axis=1)
         rates = np.zeros((count, 2))
     padded_start = input_start - padding_seconds
-    models = absorbed = None
+    delays = None
     if effects.solar_system:
         components = {
             "roemer": effects.roemer_delay,
@@ -601,8 +605,8 @@ def _event_sky(  # noqa: PLR0913
             value, rate = solar_system.delay(np.array([coalescence]), float(ra), float(dec), ephemeris, **components)
             models.append(model)
             rows.append((float(coalescence) - model.epoch, float(value[0]), float(rate[0])))
-        absorbed = np.array(rows)
-    return _EventSky(anchor[:, 0], anchor[:, 1], rates[:, 0], rates[:, 1], models, absorbed, padded_start)
+        delays = (models, np.array(rows))
+    return _EventSky(anchor[:, 0], anchor[:, 1], rates[:, 0], rates[:, 1], delays, padded_start)
 
 
 def simulate_cbc_batch(  # noqa: PLR0913
@@ -853,9 +857,9 @@ def _project_static(  # noqa: PLR0913
     padded_frequencies = jnp.asarray(np.fft.rfftfreq(projected_samples, d=dt), dtype=jnp.float64)
 
     shift = jnp.asarray(alignment_shift, dtype=jnp.float64) / sampling_frequency
-    if sky.solar is not None:
+    if sky.delays is not None:
         # Held at the reference time, as the pattern and the site delay are on this branch.
-        shift = shift - jnp.asarray(sky.solar_delay_at(aligned_midpoint))
+        shift = shift - jnp.asarray(_solar_delay_at(sky.delays, aligned_midpoint))
     right_ascension_fd, declination_fd = jnp.asarray(sky.right_ascension), jnp.asarray(sky.declination)
     angles = {"right_ascension": right_ascension_fd, "declination": declination_fd}
     per_detector = []
@@ -1017,11 +1021,15 @@ def _project_rotating(  # noqa: PLR0913
         else:
             arguments = jax.tree_util.tree_map(lambda values: jnp.take(values, events, axis=0), per_event)
         per_detector = []
-        for name, key in zip(output_names or [None] * len(lookup_keys), lookup_keys, strict=True):
+        for name, key in zip(output_names or [""] * len(lookup_keys), lookup_keys, strict=True):
             response, location = reconstructed_geometry(key)
-            lengths = None if arm_lengths is None else tuple(float(length) for length in arm_lengths[name])
+            lengths = None if arm_lengths is None else (float(arm_lengths[name][0]), float(arm_lengths[name][1]))
             terms = _response_terms(key, lengths, sampling_frequency)
-            arms = np.stack([term.arm for term in terms]) if lengths is not None else np.zeros((2, 3))
+            arms = (
+                np.stack([term.arm for term in terms if term.arm is not None])
+                if lengths is not None
+                else np.zeros((2, 3))
+            )
             project_batch = _rotating_projection_kernel(
                 n_samples + 2 * padding, sampling_frequency, lengths, components, bends
             )
@@ -1047,7 +1055,7 @@ def assemble_segments(
     batch: BatchedDetectorStrain,
     *,
     segment_duration: float,
-    segment_start_times: Sequence[float],
+    segment_start_times: Sequence[float] | np.ndarray,
     backgrounds: Sequence[Mapping[str, TimeSeries | gwpy.timeseries.TimeSeries]] | None = None,
     interpolate_if_offset: bool = True,
 ) -> list[DetectorStrainStack]:
@@ -1094,19 +1102,21 @@ def assemble_segments(
     _, _, n_samples = strain.shape
     sampling_frequency = batch.sampling_frequency
     dt = 1.0 / sampling_frequency
-    aligned = batch.start_index is not None and batch.grid is not None
-    if aligned:
+    grid, start_index = batch.grid, batch.start_index
+    if grid is not None and start_index is not None:
         # Where the buffer actually begins, which differs from epoch + coa_time by the
         # fractional remainder the device absorbed. Using the requested time here would
         # misattribute overlap for events sitting within a fraction of a sample of a boundary.
-        signal_start = np.asarray(batch.grid.time_of(batch.start_index), dtype=float)
+        signal_start = np.asarray(grid.time_of(start_index), dtype=float)
     else:
         signal_start = batch.epoch + np.asarray(batch.coa_time, dtype=float)
     signal_end = signal_start + n_samples * dt
     n_segment_samples = round(segment_duration * sampling_frequency)
     detectors = batch.detector_names
 
-    if aligned:
+    # The events' and the segments' first samples on the shared lattice, or None off it.
+    lattice: tuple[np.ndarray, np.ndarray] | None = None
+    if grid is not None and start_index is not None:
         # The catalogue wrapper checks this, but a direct caller reaches here too, and integer
         # overlap arithmetic on a rounded length would silently describe a different interval
         # from the one requested.
@@ -1116,10 +1126,10 @@ def assemble_segments(
                 f"segment_duration * sampling_frequency must be a whole number of samples for a "
                 f"grid-aligned batch; {segment_duration} x {sampling_frequency} = {exact_samples}."
             )
-        segment_index = batch.grid.require_on_lattice(
+        segment_index = grid.require_on_lattice(
             np.asarray(segment_start_times, dtype=float), name="segment_start_times"
         )
-        event_index = np.asarray(batch.start_index, dtype=np.int64)
+        lattice = (np.asarray(start_index, dtype=np.int64), segment_index)
         # Checked up front rather than per channel: a mismatched background is a caller error, and
         # discovering it on the last segment after assembling every earlier one wastes the work.
         _require_backgrounds_match_segments(
@@ -1127,7 +1137,7 @@ def assemble_segments(
             detectors=detectors,
             segment_index=segment_index,
             n_segment_samples=n_segment_samples,
-            grid=batch.grid,
+            grid=grid,
             sampling_frequency=sampling_frequency,
         )
 
@@ -1135,18 +1145,18 @@ def assemble_segments(
     for k, raw_start in enumerate(segment_start_times):
         seg_start = float(raw_start)
         seg_end = seg_start + segment_duration
-        if aligned:
+        offset = None if lattice is None else lattice[0] - int(lattice[1][k])
+        if offset is not None:
             # Integer lattice arithmetic, not reconstructed GPS times. Both are on one lattice
             # by construction here, so comparing sample counts is exact and implements the
             # half-open convention [start, start + duration) without float round-off deciding
             # whether a signal ending exactly on a boundary belongs to the next segment.
-            offset = event_index - int(segment_index[k])
             overlapping = np.nonzero((offset < n_segment_samples) & (offset + n_samples > 0))[0]
         else:
             overlapping = np.nonzero((signal_start < seg_end) & (signal_end > seg_start))[0]
         channels: dict[str, TimeSeries] = {}
         for d, name in enumerate(detectors):
-            if aligned:
+            if offset is not None:
                 channels[name] = _aligned_channel(
                     background=None if backgrounds is None else backgrounds[k][name],
                     strain=strain[:, d],
@@ -1642,7 +1652,7 @@ def _alignment(
     return start_index - edge_padding(sampling_frequency), alignment_shift
 
 
-def _delay_model_bounds(padded_start: np.ndarray | float, span: float) -> tuple[np.ndarray | float, np.ndarray | float]:
+def _delay_model_bounds[Time: (float, np.ndarray)](padded_start: Time, span: float) -> tuple[Time, Time]:
     """Return the times an event's delay model is built over: its padded buffer, 0.1 s wider at each end."""
     return padded_start - 0.1, padded_start + span + 0.1
 
