@@ -281,6 +281,67 @@ def test_a_download_with_other_content_is_discarded_and_said_to_be_one(tmp_path,
     assert list((tmp_path / "ephemeris").iterdir()) == []
 
 
+def test_a_downloaded_table_is_kept_and_found_again(tmp_path, monkeypatch):
+    """A standard table that is not in the cache is downloaded into it once; the next lookup reads the copy."""
+    import io
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GWMOCK_SIGNAL_CACHE_DIR", str(tmp_path))
+    requested = []
+
+    def urlopen(url, **_):
+        requested.append(url)
+        return io.BytesIO(b"a table")
+
+    monkeypatch.setattr(solar_system.urllib.request, "urlopen", urlopen)
+    name = "earth00-19-DE405.dat.gz"
+    assert name not in solar_system.RECORDED_SHA256
+    for _ in range(2):
+        found = solar_system.resolve_table(name)
+        assert found == tmp_path / "ephemeris" / name
+        assert found.read_bytes() == b"a table"
+    assert requested == [f"{solar_system.LALSUITE_EPHEMERIS_URL}/{name}"]
+    assert list((tmp_path / "ephemeris").iterdir()) == [found]
+
+
+def test_a_failed_download_names_the_cache_and_leaves_nothing(tmp_path, monkeypatch):
+    """Without the network the error says where to put the table, and no partial file stays behind."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GWMOCK_SIGNAL_CACHE_DIR", str(tmp_path))
+
+    def urlopen(*_, **__):
+        raise solar_system.urllib.error.URLError("no network")
+
+    monkeypatch.setattr(solar_system.urllib.request, "urlopen", urlopen)
+    with pytest.raises(
+        FileNotFoundError, match=r"could not be downloaded from .*no network.*copy it into that directory"
+    ):
+        solar_system.resolve_table("earth00-40-DE405.dat.gz")
+    assert list((tmp_path / "ephemeris").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("platform", "variables", "expected"),
+    [
+        ("linux", {}, "home/.cache/gwmock-signal/ephemeris"),
+        ("linux", {"XDG_CACHE_HOME": "xdg"}, "xdg/gwmock-signal/ephemeris"),
+        ("darwin", {"XDG_CACHE_HOME": "xdg"}, "home/Library/Caches/gwmock-signal/ephemeris"),
+        ("linux", {"GWMOCK_SIGNAL_CACHE_DIR": "own", "XDG_CACHE_HOME": "xdg"}, "own/ephemeris"),
+    ],
+)
+def test_the_cache_directory_follows_the_variables_and_the_platform(
+    tmp_path, monkeypatch, platform, variables, expected
+):
+    """The package's own variable comes first, then the platform's convention, whatever this machine sets."""
+    for name in ("GWMOCK_SIGNAL_CACHE_DIR", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, folder in variables.items():
+        monkeypatch.setenv(name, str(tmp_path / folder))
+    monkeypatch.setattr(solar_system.sys, "platform", platform)
+    monkeypatch.setattr(solar_system.Path, "home", lambda: tmp_path / "home")
+    assert solar_system.cache_directory() == tmp_path / expected
+
+
 def test_a_cache_that_cannot_be_written_is_reported_as_such(tmp_path, monkeypatch):
     """Without a writable cache the error names the cache and what to do, not a raw OS error or the network."""
     blocker = tmp_path / "not-a-directory"

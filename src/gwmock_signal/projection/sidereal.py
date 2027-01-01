@@ -357,6 +357,18 @@ def precessed_sky_anchor_and_rate(
 ) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]: ...
 
 
+@overload
+def precessed_sky_anchor_and_rate(
+    right_ascension: np.ndarray, declination: np.ndarray | float, t_gps: float
+) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]: ...
+
+
+@overload
+def precessed_sky_anchor_and_rate(
+    right_ascension: float, declination: np.ndarray, t_gps: float
+) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]: ...
+
+
 def precessed_sky_anchor_and_rate(
     right_ascension: np.ndarray | float, declination: np.ndarray | float, t_gps: np.ndarray | float
 ) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
