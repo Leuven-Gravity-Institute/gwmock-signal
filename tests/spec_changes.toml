@@ -9,3 +9,15 @@
 # [[change]]
 # item = "assert-removed: tests/test_simulator.py::test_name"
 # reason = "Why the assertion no longer holds, and which test pins the new rule."
+
+[[change]]
+item = "setting-changed: .github/workflows/ci.yml"
+reason = "Adds the pyright job, which checks the types and that pyright left out no file. The other jobs are unchanged."
+
+[[change]]
+item = "setting-changed: .pre-commit-config.yaml"
+reason = "Adds the pyright hook, and skips it on pre-commit.ci, which cannot run it; the CI job does. The other hooks are unchanged."
+
+[[change]]
+item = "setting-changed: pyproject.toml [tool.suiteguard.spec]"
+reason = "Adds tool.pyright to the watched settings, so that any change to pyright's settings has to be declared."
