@@ -782,24 +782,73 @@ class RippleBackend(WaveformBackend):
             eta=np.asarray(eta, dtype=float),
         )
 
+        ripple_params = self._ripple_parameters(
+            masses=(mass1, mass2),
+            chirp_mass=chirp_mass,
+            eta=eta,
+            spins=spins,
+            lambdas=(lambda_1, lambda_2) if is_tidal else None,
+            distance=distance,
+            coa_phase=coa_phase,
+            inclination=inclination,
+            is_precessing=is_precessing,
+        )
+        return ripple_params, n_samples
+
+    def _ripple_parameters(  # noqa: PLR0913
+        self,
+        *,
+        masses: tuple[float | Array, float | Array],
+        chirp_mass: Array,
+        eta: Array,
+        spins: Mapping[str, float | Array],
+        lambdas: tuple[float | Array, float | Array] | None,
+        distance: float | Array,
+        coa_phase: float | Array,
+        inclination: float | Array,
+        is_precessing: bool,
+    ) -> dict[str, float | Array]:
+        """Build ripple's parameters, with the heavier body as ripple's body 1.
+
+        ripple takes the chirp mass and the symmetric mass ratio, which do not tell which body is
+        the heavier one, and gives ``s1_*`` and ``lambda_1`` to the heavier. An event with
+        ``mass_1 < mass_2`` therefore has the spins and the tidal deformabilities of its two
+        bodies exchanged here. LALSimulation does the same for these models, without a change of
+        the in-plane spins or of the phase.
+
+        Args:
+            masses: The two masses as the caller labels the bodies; only their order is used.
+            chirp_mass: Detector-frame chirp mass in solar masses.
+            eta: Symmetric mass ratio.
+            spins: ``spin_1x`` to ``spin_2z``, as the caller labels the bodies.
+            lambdas: The two tidal deformabilities, or ``None`` for a model that takes none.
+            distance: Luminosity distance in Mpc.
+            coa_phase: Coalescence phase in radians.
+            inclination: Inclination in radians.
+            is_precessing: Whether the model takes the in-plane spins.
+
+        Returns:
+            Parameters for a ripple waveform: scalars for one event, arrays for a batch.
+        """
+        exchange = masses[0] < masses[1]
+
+        def heavier_first(one: float | Array, two: float | Array) -> tuple[Array, Array]:
+            return self._jnp.where(exchange, two, one), self._jnp.where(exchange, one, two)
+
         ripple_params = {
             "M_c": chirp_mass,
             "eta": eta,
-            "s1_z": spins["spin_1z"],
-            "s2_z": spins["spin_2z"],
             "d_L": distance,
             "phase_c": coa_phase,
             "iota": inclination,
         }
-        if is_precessing:
-            ripple_params["s1_x"] = spins["spin_1x"]
-            ripple_params["s1_y"] = spins["spin_1y"]
-            ripple_params["s2_x"] = spins["spin_2x"]
-            ripple_params["s2_y"] = spins["spin_2y"]
-        if is_tidal:
-            ripple_params["lambda_1"] = lambda_1
-            ripple_params["lambda_2"] = lambda_2
-        return ripple_params, n_samples
+        for axis in "xyz" if is_precessing else "z":
+            ripple_params[f"s1_{axis}"], ripple_params[f"s2_{axis}"] = heavier_first(
+                spins[f"spin_1{axis}"], spins[f"spin_2{axis}"]
+            )
+        if lambdas is not None:
+            ripple_params["lambda_1"], ripple_params["lambda_2"] = heavier_first(*lambdas)
+        return ripple_params
 
     def _batch_array(
         self,
@@ -1007,23 +1056,17 @@ class RippleBackend(WaveformBackend):
 
         # ripple's class interface fixes its internal tc=0; coalescence is placed
         # in the time grid by _to_time_domain.
-        ripple_params = {
-            "M_c": chirp_mass,
-            "eta": eta,
-            "s1_z": spins["spin_1z"],
-            "s2_z": spins["spin_2z"],
-            "d_L": resolved.distance,
-            "phase_c": resolved.coa_phase,
-            "iota": resolved.inclination,
-        }
-        if resolved.is_precessing:
-            ripple_params["s1_x"] = spins["spin_1x"]
-            ripple_params["s1_y"] = spins["spin_1y"]
-            ripple_params["s2_x"] = spins["spin_2x"]
-            ripple_params["s2_y"] = spins["spin_2y"]
-        if resolved.is_tidal:
-            ripple_params["lambda_1"] = resolved.lambda_1
-            ripple_params["lambda_2"] = resolved.lambda_2
+        ripple_params = self._ripple_parameters(
+            masses=(resolved.mass1, resolved.mass2),
+            chirp_mass=chirp_mass,
+            eta=eta,
+            spins=spins,
+            lambdas=(resolved.lambda_1, resolved.lambda_2) if resolved.is_tidal else None,
+            distance=resolved.distance,
+            coa_phase=resolved.coa_phase,
+            inclination=resolved.inclination,
+            is_precessing=resolved.is_precessing,
+        )
         waveform = _build_ripple_waveform(
             self._ripplegw.waveform,
             approximant,
