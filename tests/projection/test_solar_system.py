@@ -84,6 +84,17 @@ def test_the_components_add_up(tables):
     assert 0.0 < np.max(np.abs(parts[2])) < 2e-4  # the Sun's delay, tens of microseconds away from the Sun
 
 
+def test_no_component_means_no_delay_and_needs_no_table():
+    """With every part switched off the delay and its rate are zero, and the tables are never looked up."""
+    absent = solar_system.SolarSystemEphemeris(earth="/nonexistent/earth.dat", sun="/nonexistent/sun.dat")
+    times = 1.3e9 + np.linspace(0.0, 86400.0, 5)
+    with pytest.raises(FileNotFoundError):
+        solar_system.delay(times, 2.0, 0.4, absent)
+    value, rate = solar_system.delay(times, 2.0, 0.4, absent, roemer=False, einstein=False, shapiro=False)
+    np.testing.assert_array_equal(value, np.zeros(5))
+    np.testing.assert_array_equal(rate, np.zeros(5))
+
+
 def test_a_span_outside_the_tables_is_refused(tables):
     """The default tables cover 2000 to 2040; outside them the delay is refused, as LALPulsar refuses it."""
     del tables
@@ -113,6 +124,15 @@ def test_a_malformed_table_is_refused(tmp_path, body, message):
         handle.write(body)
     with pytest.raises(ValueError, match=message):
         solar_system.read_table.__wrapped__(str(path))
+
+
+def test_a_table_without_a_whole_header_is_refused(tmp_path):
+    """A file with fewer numbers than the header holds, or none at all, is refused by name."""
+    for body in ("", "# only a comment\n", "1.0e9 7200.0\n"):
+        table = tmp_path / "table.dat"
+        table.write_text(body, encoding="utf-8")
+        with pytest.raises(ValueError, match=r"table\.dat has no header"):
+            solar_system.read_table(str(table))
 
 
 def test_a_transient_keeps_only_how_the_delay_changes_and_it_is_the_earths_acceleration(tables):

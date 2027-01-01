@@ -15,6 +15,7 @@ except ModuleNotFoundError as exc:  # Python 3.15: GWpy does not install yet; it
         raise
     TimeSeries = None
 
+import gwmock_signal
 from gwmock_signal.projection.effects import ProjectionEffects
 from gwmock_signal.projection.network import (
     _CONSTANT_PATTERN_ERROR_PER_SECOND,
@@ -155,6 +156,21 @@ def test_requires_plus_cross_keys():
             declination=0.0,
             polarization_angle=0.0,
         )
+
+
+def test_polarizations_of_more_than_one_dimension_are_refused() -> None:
+    """A series of several channels is refused, whichever polarization holds it."""
+    one = gwmock_signal.TimeSeries(np.ones(8), t0=0.0, sample_rate=16.0)
+    two = gwmock_signal.TimeSeries(np.ones((2, 8)), t0=0.0, sample_rate=16.0)
+    for plus, cross in ((two, one), (one, two), (two, two)):
+        with pytest.raises(ValueError, match="one-dimensional"):
+            project_polarizations_to_network(
+                {"plus": plus, "cross": cross},
+                ["H1"],
+                right_ascension=0.0,
+                declination=0.0,
+                polarization_angle=0.0,
+            )
 
 
 @pytest.mark.requires_gwpy
