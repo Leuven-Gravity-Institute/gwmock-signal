@@ -76,7 +76,11 @@ Waveform generation is split into three layers:
       `f_ref` (reference frequency; defaults to `minimum_frequency`),
       `segment_duration` (fixed analysis length in seconds; auto-estimated from
       the chirp time when omitted), and `ringdown_fraction` (fraction of the
-      segment reserved after coalescence).
+      segment reserved after coalescence). Either body may be the heavier
+      one: ripple gives the spin and the tidal deformability of its body 1 to the
+      heavier body, so for `detector_frame_mass_1 < detector_frame_mass_2` the
+      backend exchanges the two bodies, in single events and in batches, and the
+      signal is the same as with the labels the other way round.
 
 3. **`WaveformFactory`** — on construction, takes
    `backend: WaveformBackend | None` (default `default_waveform_backend()`:
