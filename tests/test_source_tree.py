@@ -89,7 +89,7 @@ def _imports_from_the_package_itself(src: Path) -> list[str]:
     """
     package = src / "gwmock_signal"
     found = []
-    for path in sorted(package.rglob("*.py")):
+    for path in sorted(package.rglob("*.py", recurse_symlinks=True)):
         depth = len(path.relative_to(package).parts)
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names: list[str] = []
@@ -119,11 +119,20 @@ def test_imports_from_the_package_itself_are_found(tmp_path):
         "from gwmock_signal import Name, module\nfrom gwmock_signal.module import Name\n"
     )
     (tmp_path / "gwmock_signal/part/deep.py").write_text("from .. import Name, module\nfrom . import Other\n")
+    (tmp_path / "gwmock_signal/star.py").write_text("from gwmock_signal import *\n")
+    (tmp_path / "elsewhere").mkdir()
+    # Windows may refuse to make the link. The module is then in a plain folder, where it is found as well.
+    with contextlib.suppress(OSError):
+        (tmp_path / "gwmock_signal/linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    (tmp_path / "gwmock_signal/linked").mkdir(exist_ok=True)
+    (tmp_path / "gwmock_signal/linked/module.py").write_text("from gwmock_signal import Name\n")
 
     assert _imports_from_the_package_itself(tmp_path) == [
+        "gwmock_signal/linked/module.py:1 Name",
         "gwmock_signal/module.py:1 Name",
         "gwmock_signal/part/__init__.py:1 gwmock_signal",
         "gwmock_signal/part/__init__.py:2 gwmock_signal.module",
         "gwmock_signal/part/__init__.py:4 Name",
         "gwmock_signal/part/deep.py:1 Name",
+        "gwmock_signal/star.py:1 *",
     ]
