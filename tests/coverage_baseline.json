@@ -152,8 +152,8 @@
         "lines": 100.0
     },
     "src/gwmock_signal/projection/solar_system.py": {
-        "branches": 93.75,
-        "lines": 97.04
+        "branches": 97.91,
+        "lines": 100.0
     },
     "src/gwmock_signal/registry.py": {
         "branches": 62.5,
