@@ -165,7 +165,7 @@
     },
     "src/gwmock_signal/simulator.py": {
         "branches": 84.44,
-        "lines": 93.06
+        "lines": 93.08
     },
     "src/gwmock_signal/snr/__init__.py": {
         "branches": 100.0,

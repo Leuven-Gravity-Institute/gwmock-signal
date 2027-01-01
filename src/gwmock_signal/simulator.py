@@ -568,7 +568,9 @@ class TransientSimulator(GWSimulator):
             raise ValueError(f"Missing required parameters: {sorted(missing_projection)}")
 
         # Normalise detector entries so dict lookups use plain string keys.
-        str_names: list[str] = [d if isinstance(d, str) else d.name for d in detector_names]
+        # An object without a name stays as it is, for the projection to refuse.
+        given: Sequence[Any] = detector_names
+        str_names: list[str] = [d if isinstance(d, str) else getattr(d, "name", d) for d in given]
 
         resolved_effects = _resolve_effects(
             effects,

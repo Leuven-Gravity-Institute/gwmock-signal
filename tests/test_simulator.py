@@ -746,7 +746,8 @@ class TestTransientProjectionValidation:
             )
 
     def test_a_detector_object_without_a_name_is_refused(self):
-        """An entry that is neither a code nor has a name is refused, with and without a background."""
+        """The projection refuses an entry that is neither a code nor has a name, after the waveform is made."""
+        generated = []
 
         class _Stub(TransientSimulator):
             @property
@@ -757,6 +758,7 @@ class TestTransientProjectionValidation:
                 self, params: dict, sampling_frequency: float, minimum_frequency: float
             ) -> tuple:
                 del params, minimum_frequency
+                generated.append(True)
                 zeros = gwmock_signal.TimeSeries(np.zeros(8), t0=100.0, sample_rate=sampling_frequency)
                 return zeros, zeros
 
@@ -764,6 +766,7 @@ class TestTransientProjectionValidation:
         for background in (None, {"H1": gwmock_signal.TimeSeries(np.zeros(8), t0=100.0, sample_rate=8.0)}):
             with pytest.raises(AttributeError, match="has no attribute 'name'"):
                 _Stub().simulate(params, [object()], background, sampling_frequency=8.0, minimum_frequency=2.0)
+        assert len(generated) == 2
 
 
 class TestCBCSimulatorWrite:
