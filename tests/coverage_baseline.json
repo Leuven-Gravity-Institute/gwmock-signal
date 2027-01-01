@@ -232,8 +232,8 @@
         "lines": 100.0
     },
     "src/gwmock_signal/waveform/backends/lal.py": {
-        "branches": 94.79,
-        "lines": 97.81
+        "branches": 95.0,
+        "lines": 97.82
     },
     "src/gwmock_signal/waveform/backends/pycbc.py": {
         "branches": 100.0,
