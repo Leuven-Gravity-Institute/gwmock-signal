@@ -210,6 +210,65 @@ def test_a_band_of_a_tidal_signal_does_not_depend_on_where_it_ends():
 
 
 @pytest.mark.requires_lalsuite
+@pytest.mark.parametrize("window", [(-3797.59375, -3597.59375), (-333.59375, -317.59375)], ids=["m3", "m1"])
+def test_a_window_with_a_harmonic_at_one_frequency_matches_the_whole_buffer(monkeypatch, window):
+    """A harmonic whose chirp has just passed the cutoff leaves one bin of the window's grid in its band."""
+    bins = []
+    bands = lal_backend._window_bands
+
+    def recorded(**arguments):
+        result = bands(**arguments)
+        bins.extend(last - first + 1 for *_, first, last in result)
+        return result
+
+    monkeypatch.setattr(lal_backend, "_window_bands", recorded)
+    whole, piece = _whole_and_window("IMRPhenomXPHM", window)
+    assert min(bins) == 1, "the window no longer has a band of one bin"
+    assert np.any(piece.data)
+    assert _max_difference(whole, piece) < _TOLERANCE
+
+
+@pytest.mark.requires_lalsuite
+@pytest.mark.parametrize(
+    ("approximant", "order", "bin_frequency"),
+    [
+        (name, order, frequency)
+        for name, modes in sorted(_WINDOW_MODES.items())
+        for order in sorted({m for _, m in modes})
+        for frequency in (5.0, 300.0, _FS / 2)
+        # LALSimulation crashes for a band that starts above a tidal merger; a window's starts below it.
+        if name not in _ALIGNED_AT_HIGHEST_FREQUENCY or frequency < _FS / 2
+    ],
+)
+def test_a_band_of_one_bin_holds_the_value_of_a_wider_band(approximant, order, bin_frequency):
+    """One bin alone, from the cutoff to Nyquist, is evaluated as it is among its neighbours."""
+    backend = LALSimulationBackend(f_ref=2.0)
+    delta_f, n_below = 1.0 / 64.0, 8
+    k = round(bin_frequency / delta_f)
+    modes = [pair for ell, m in _WINDOW_MODES[approximant] if m == order for pair in ((ell, m), (ell, -m))]
+
+    def spectrum(k_first: int) -> np.ndarray:
+        return np.array(
+            backend._window_spectrum(
+                approximant=approximant,
+                p=backend._resolve_parameters(_FS, _F_MIN, **_params(approximant)),
+                f_ref=2.0,
+                freqs=np.arange(k_first, k + 1) * delta_f,
+                k_first=k_first,
+                bands=[(modes, 0.0, 0.0, _FS, _FS, k_first, k)],
+                n_groups=len({m for _, m in _WINDOW_MODES[approximant]}),
+                cutoff_taper=(1.0, 2.0),
+                nyquist=_FS / 2,
+            )
+        )
+
+    alone, among = spectrum(k), spectrum(k - n_below)
+    assert alone.shape == (2, 1)
+    assert np.all(alone != 0.0)
+    np.testing.assert_allclose(alone[:, 0], among[:, -1], rtol=1e-12, atol=0.0)
+
+
+@pytest.mark.requires_lalsuite
 def test_window_before_the_buffer_is_zero_there_and_matches_inside():
     """Window before the buffer is zero there and matches inside."""
     backend = LALSimulationBackend(f_ref=2.0)

@@ -732,8 +732,13 @@ class LALSimulationBackend(WaveformBackend):
                 arguments["ModeArray"] = tuple(group)
             _apply_waveform_arguments(lal_params, arguments)
             requested = freqs[band]
-            if approximant in _ALIGNED_AT_HIGHEST_FREQUENCY and requested[-1] < nyquist:
-                requested = np.append(requested, nyquist)  # left out of the band again below
+            # A frequency added here is left out of the band again below.
+            if approximant in _ALIGNED_AT_HIGHEST_FREQUENCY:
+                if requested[-1] < nyquist:
+                    requested = np.append(requested, nyquist)
+            elif requested.size == 1:
+                # IMRPhenomXPHM refuses a single frequency; its value there does not depend on the others.
+                requested = np.append(requested, 2.0 * requested)
             sequence = lal.CreateREAL8Vector(requested.size)
             sequence.data = requested
             hp, hc = lalsimulation.SimInspiralChooseFDWaveformSequence(
