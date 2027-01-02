@@ -391,8 +391,7 @@ def test_simulate_cbc_catalogue_chunking_does_not_change_the_model() -> None:
     where XLA picks different reduction orderings for different batch shapes.
 
     The 1e-9 bound is deliberately loose: over chunk sizes 1 to 3, the worst residual on this
-    catalogue measures 7.1e-11 of a segment's peak, leaving about a factor of fourteen for platform
-    arithmetic.
+    catalogue stays below 1e-10 of a segment's peak, leaving a factor of ten for platform arithmetic.
     """
     from gwmock_signal.jax_batch import simulate_cbc_catalogue
 
