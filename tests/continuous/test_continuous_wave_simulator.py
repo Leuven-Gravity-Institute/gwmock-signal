@@ -476,17 +476,15 @@ class TestANonFinitePolarizationIsRefused:
 
 
 def test_an_out_of_range_spindown_overflows_the_phase():
-    """The guard's non-ripple cause, exercised rather than asserted.
+    """Finite source parameters can give polarizations that are not finite, and the guard refuses them.
 
-    Its message leads with the source parameters, and until this test that claim rested on nothing:
-    every other guard test monkeypatches ripple, so none showed the library producing NaN from
-    finite input. A review pointed that out, and trying to reproduce it corrected the claim as well
-    as substantiating it -- a large spindown alone is *not* enough. `f1 = 1e300` stays finite with
+    The guard's message tells the user to check the source parameters, and this shows that they can
+    be the cause. A large spindown alone is *not* enough. `f1 = 1e300` stays finite with
     the reference epoch beside the data, because the spindown term grows as the square of the time
     from it; the two together overflow.
 
-    Absurd values, deliberately: the point is that ``_validate_source`` bounds finiteness and not
-    magnitude, so this is reachable through the public interface rather than only in principle.
+    Absurd values, deliberately: the constructor requires each spindown to be finite but does not
+    limit its size, so this is reachable through the public interface.
     """
     simulator = _simulator(spindowns=(1e300,), reference_time_ssb=0.0, projection_backend="numpy")
 

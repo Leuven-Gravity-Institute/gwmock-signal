@@ -69,8 +69,8 @@ def test_rate_is_correct_at_every_epoch_including_the_wrap() -> None:
     Regression test for a real bug: ``gmst_rad_astropy`` wraps to ``[0, 2*pi)``, and a
     600 s baseline that straddles the wrap gave a rate of about -1.04e-2 rad/s instead of
     +7.29e-5 -- wrong sign and 143x too large -- corrupting the projection for roughly
-    0.7% of possible start times. It survived review because every test used a single
-    benign epoch, so this one sweeps a whole sidereal day.
+    0.7% of possible start times. A test at a single benign epoch does not see it, so this
+    one sweeps a whole sidereal day.
     """
     expected = 2.0 * np.pi / 86164.0905
     epochs = _T0 + np.linspace(0.0, 86400.0, 577)

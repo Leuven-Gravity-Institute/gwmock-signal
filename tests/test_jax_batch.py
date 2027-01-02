@@ -386,16 +386,12 @@ def test_a_catalogue_checks_every_bin_against_the_ephemeris_before_generating(mo
 def test_simulate_cbc_catalogue_chunking_does_not_change_the_model() -> None:
     """Count-chunking leaves the simulated signals alone -- to 1e-9 of peak, not bit-for-bit.
 
-    The name and this docstring used to say "exactly the same segments", which the assertion below
-    has never checked and which is false. Measured on both assembly paths: a chunked run differs
-    from a whole one at a few times 1e-13 of peak, while whole-vs-whole is bit-identical run to run.
-    The cause is not superposition arithmetic -- it is per-event frequency-domain generation, where
-    XLA picks different reduction orderings for different batch shapes, so the grid-defining
-    worst-case event comes out bit-identical and the others do not.
+    A chunked run differs from a whole one by rounding, while whole-vs-whole is bit-identical run to
+    run. The cause is not superposition arithmetic -- it is per-event frequency-domain generation,
+    where XLA picks different reduction orderings for different batch shapes.
 
-    The 1e-9 bound is therefore right and deliberately loose: the worst residual on this catalogue
-    measures 7.0e-11 of peak, leaving about a factor of fourteen for platform arithmetic. What was
-    wrong was the promise, not the number.
+    The 1e-9 bound is deliberately loose: over chunk sizes 1 to 3, the worst residual on this
+    catalogue stays below 1e-10 of a segment's peak, leaving a factor of ten for platform arithmetic.
     """
     from gwmock_signal.jax_batch import simulate_cbc_catalogue
 

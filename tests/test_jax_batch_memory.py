@@ -118,8 +118,8 @@ def test_preflight_error_names_the_numbers_and_a_remedy(monkeypatch: pytest.Monk
 def test_the_free_remedy_comes_before_the_one_that_costs_signal(monkeypatch: pytest.MonkeyPatch) -> None:
     """Three remedies with different costs, and the message must not present them as equivalent.
 
-    `chunk_size` splits the batch and costs wall-clock alone: the simulated signals do not change,
-    agreeing to ~1e-13 of peak. It is not bitwise, so this test does not accept a message promising
+    `chunk_size` splits the batch and costs wall-clock alone: the simulated signals agree
+    to rounding. It is not bitwise, so this test does not accept a message promising
     identical output either. Raising `minimum_frequency` shortens the buffer by discarding the early
     inspiral, which is a *different simulation*, not a smaller one. A user reading "or" as
     "equivalently" damages every waveform in the run to fit a memory limit -- and gets no warning
@@ -136,9 +136,9 @@ def test_the_free_remedy_comes_before_the_one_that_costs_signal(monkeypatch: pyt
     assert message.index("chunk_size=") < message.index("minimum_frequency"), (
         "the physics-altering remedy is offered before the free one"
     )
-    # Split at the two remedies and check each half separately. A reviewer demonstrated that the
+    # Split at the two remedies and check each half separately. The
     # first version of this test -- "any of four cost-words appears somewhere after the knob" --
-    # passes sentences that assert the *opposite* of the fix, including "Raising minimum_frequency
+    # passed sentences that assert the *opposite* of the fix, including "Raising minimum_frequency
     # does NOT discard the early inspiral, so output is identical". Checking that the free half
     # claims identity and the costly half does not is what rejects those.
     free = message[message.index("chunk_size=") : message.index("minimum_frequency")]

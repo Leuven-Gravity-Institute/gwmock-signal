@@ -146,7 +146,7 @@ def test_the_gwsignal_backend_inherits_a_correct_answer():
 def test_a_pinned_segment_duration_is_honoured(segment_duration):
     """A pinned duration bypasses the chirp-time estimate, and must reach both paths.
 
-    Untested until a review pointed it out, and it is the same shape as the ringdown-fraction bug:
+    It is the same shape as the ringdown-fraction bug:
     the default is ``None`` and the sizing helper's default is also ``None``, so dropping the
     argument is invisible at the default and wrong for every caller who pins one.
     """

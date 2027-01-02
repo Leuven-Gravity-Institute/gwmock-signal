@@ -455,36 +455,36 @@ def _check_batch_fits(n_events: int, n_detectors: int, n_samples: int, *, earth_
     The three remedies are ranked, because they are **not** equivalent and the message says so.
     ``chunk_size`` splits the batch and leaves the model untouched, so it costs only wall-clock.
     ``n_chirp_mass_bins`` sits in the middle: it shortens the buffers themselves, at a per-event grid
-    discretization measured at 0.014% and 0.022% mismatch on this repository's wide-mass catalogue.
+    discretization whose mismatch stays below 0.03% on this repository's wide-mass catalogue.
     Raising ``minimum_frequency`` is last, and is not an equal option: it fits by discarding the
     early inspiral, changing what was simulated rather than how it was computed. Offering the first
-    and the last in one breath, as this message once did, invites a user to damage every waveform in
-    a run to satisfy a memory limit.
+    and the last in one breath invites a user to damage every waveform in a run to satisfy a memory
+    limit.
 
     The wording is deliberate and is as strong as the evidence: chunking preserves the *model*, not
-    the bits. Chunking is **not** bitwise:
-    reviewers measured a chunked run against a whole one at a few times 1e-13 of peak on both the
-    aligned and unaligned assembly paths, while whole-vs-whole is bit-identical run to run. The
-    residue is *not* superposition arithmetic -- it arises in the per-event frequency-domain
-    generation, where XLA picks different reduction orderings for different batch shapes, so the
-    grid-defining worst-case event comes out bit-identical and the others do not. The guardrail is
+    the bits. Chunking is **not** bitwise: a chunked run differs from a whole one by rounding,
+    while whole-vs-whole is bit-identical run to run. On a catalogue of four events the difference
+    is below 1e-15 of a segment's peak in most segments, and below 1e-10 in one that holds only a
+    weak part of a signal, on both the aligned and unaligned assembly paths. The residue is *not*
+    superposition arithmetic -- it arises in the per-event frequency-domain generation, where XLA
+    picks different reduction orderings for different batch shapes. The guardrail is
     ``tests/test_jax_batch.py::test_simulate_cbc_catalogue_chunking_does_not_change_the_model`` at
     1e-9 of peak.
 
     Two caveats on the middle remedy, both measured, because a user who tries it and gains nothing
     has spent a run finding out. Binning stops shortening buffers when the backend pins
     ``segment_duration`` -- it still splits the catalogue into per-bin calls, so peak memory can
-    fall, but the buffers do not. And it barely helps a *narrow* chirp-mass catalogue: 29.5-31.0
-    solar masses gives 25600 samples at one bin against 25300 at four, about 1%. Its leverage comes
-    from mass spread, not from the number of bins.
+    fall, but the buffers do not. And it barely helps a *narrow* chirp-mass catalogue: between
+    29.5 and 31.0 solar masses, four bins shorten the buffers by a few per cent at most. Its leverage
+    comes from mass spread, not from the number of bins.
 
     ``earth_rotation=False`` is *not* offered: it is a different physical model, not a cheaper route
     to the same one. ``memory_fraction`` is not a remedy either -- it sizes automatically chosen
     chunks and cannot make an oversized explicit batch fit.
 
-    The 0.014-0.022% figures are *overlap* mismatch, the measure the message names. Pointwise, the
-    largest difference reaches about 1.3% of peak at three or more bins, so the phrase must not be
-    read as a bound on sample-by-sample agreement.
+    The 0.03% is *overlap* mismatch, the measure the message names. Pointwise, the largest difference
+    exceeds 1% of peak at three or more bins, so the phrase must not be read as a bound on
+    sample-by-sample agreement.
     """
     limit = available_device_memory_bytes()
     if not limit:
@@ -1420,11 +1420,10 @@ def simulate_cbc_catalogue(  # noqa: PLR0913
     - ``chunk_size`` bounds the *peak* generation memory by processing at most that
       many events per batched call. All chunks of a bin share that bin's grid, so
       chunking leaves the *model* untouched -- it agrees with processing the whole
-      bin at once to a few times 1e-13 of peak, measured on both the aligned and
-      unaligned assembly paths. It is **not** bit-for-bit: XLA picks different
-      reduction orderings for different batch shapes, so the same event generated in
-      a batch of four and a batch of two differs in the last few bits. Nothing
-      physical changes; see :func:`_check_batch_fits`.
+      bin at once to rounding, tested to 1e-9 of a segment's peak. It is **not**
+      bit-for-bit: XLA picks different reduction orderings for different batch
+      shapes, so the same event can differ in its last bits between two batch sizes.
+      Nothing physical changes; see :func:`_check_batch_fits` for measured values.
     - ``n_chirp_mass_bins`` bounds the *buffer length* by generating heavier events
       on shorter grids. Because each bin uses a different frequency resolution,
       binning is **not** bit-identical to a single grid (see below).
@@ -1458,7 +1457,7 @@ def simulate_cbc_catalogue(  # noqa: PLR0913
             overlap) — the resolution the per-event path uses.
         chunk_size: Generate at most this many events per batched call (within each bin).
             Model-preserving whatever the value -- it only bounds peak memory, and agrees
-            with an unchunked run to a few times 1e-13 of peak rather than bitwise. When omitted,
+            with an unchunked run to rounding rather than bitwise. When omitted,
             a size is chosen from the device memory limit and the grid actually selected
             (see :func:`recommend_chunk_size`) — previously the default was no chunking at
             all, which is what made a large catalogue abort with a bare XLA

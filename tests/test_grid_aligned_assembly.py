@@ -584,8 +584,8 @@ def test_background_at_the_wrong_sample_rate_is_rejected() -> None:
 def test_background_starting_elsewhere_is_rejected() -> None:
     """Measured: a background 100 s from the segment was accepted and silently relabelled.
 
-    This is the case Copilot raised on the PR. Its suggested fix -- take the background's own
-    ``t0`` for the result -- would have swapped one silent inconsistency for another: the data is
+    Another fix would be wrong too: taking the background's own
+    ``t0`` for the result would have swapped one silent inconsistency for another: the data is
     placed by integer offsets from the *segment* start, so labelling the output with a different
     epoch describes an interval the samples do not occupy.
     """

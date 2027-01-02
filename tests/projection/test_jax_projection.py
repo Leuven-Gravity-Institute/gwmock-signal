@@ -616,7 +616,7 @@ def test_production_projection_accepts_a_non_default_kernel() -> None:
 
     Kernel validity couples taps and beta -- a large beta needs enough taps to hold its
     transition band -- so a non-default pair exercises a path the defaults never do. It also
-    guards the ``edge_padding`` bug found in review, where the padding validated the *default*
+    guards against an earlier ``edge_padding`` bug, where the padding validated the *default*
     beta rather than the caller's: that both rejected valid small-taps/small-beta pairs and let
     an invalid large-beta pair through until after the buffer had been allocated.
     """
