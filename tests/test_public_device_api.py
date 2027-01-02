@@ -119,8 +119,8 @@ def test_recommend_chunk_size_is_deliberately_not_root_api() -> None:
 def test_the_missing_extra_failure_names_the_install_command(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without the ``[jax]`` extra, *using* the device path must say how to fix it.
 
-    This is the likely first experience of the feature for anyone on a base install, and it was the
-    one path the review could not execute -- resolving an exported name stays lazy and succeeds, so
+    This is the likely first experience of the feature for anyone on a base install, and it is easy
+    to miss -- resolving an exported name stays lazy and succeeds, so
     the failure only appears on use. Simulated by making the ripple import fail rather than by
     uninstalling anything.
     """

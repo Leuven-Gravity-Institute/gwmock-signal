@@ -150,7 +150,7 @@ def test_the_resampled_output_matches_an_analytic_signal() -> None:
 def test_the_fit_holds_at_beta_between_the_documented_values(beta: float) -> None:
     """Off-grid beta, checked off-grid in v, because both were validated circularly before.
 
-    A reviewer found the hole: at beta = 16.046 the fit's own grid saw 9.97e-14 and accepted, while an
+    At beta = 16.046 the fit's own grid saw 9.97e-14 and accepted, while an
     independent search found 1.03e-13 at v = 3.15e-07 -- reachable, since that v corresponds to
     x = 0.036 which `frac - offset` produces. 1,243 points exceeded the target, **all near v = 0**,
     where the original grid had no logarithmic clustering: it clustered at v -> 1, where the window is
@@ -190,7 +190,7 @@ def test_the_fit_holds_at_beta_between_the_documented_values(beta: float) -> Non
 def test_an_int_and_a_float_beta_share_one_cache_entry() -> None:
     """``32`` and ``32.0`` are the same window; ``lru_cache`` disagrees unless the key is normalised.
 
-    A reviewer found the split. The cost is small -- a duplicate fit and a wasted cache slot -- but it
+    The cost of a split is small -- a duplicate fit and a wasted cache slot -- but it
     is the kind of thing that turns into "the fit runs on every call" once a caller happens to pass a
     numpy scalar, which has the same problem.
     """
@@ -202,7 +202,7 @@ def test_an_int_and_a_float_beta_share_one_cache_entry() -> None:
 def test_a_large_beta_may_fall_back_and_that_is_not_an_error() -> None:
     """Above about beta = 250 acceptance alternates, and a caller there gets ``i0``.
 
-    Found in review, and it contradicts a claim of mine that ``None`` was only reachable for
+    ``None`` is reachable with the default tolerance, and not only for
     tolerances no caller would pass. Degree 64's error oscillates with beta instead of decreasing, so
     the accept/reject boundary is not monotone -- 262 and 266-270 fall back while 260, 264 and 272 are
     served. Such a beta needs roughly 1000 taps, so it is far from the default, but it is legal.

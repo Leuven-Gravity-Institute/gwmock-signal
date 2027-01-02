@@ -480,8 +480,7 @@ def test_an_out_of_range_spindown_overflows_the_phase():
 
     Its message leads with the source parameters, and until this test that claim rested on nothing:
     every other guard test monkeypatches ripple, so none showed the library producing NaN from
-    finite input. A review pointed that out, and trying to reproduce it corrected the claim as well
-    as substantiating it -- a large spindown alone is *not* enough. `f1 = 1e300` stays finite with
+    finite input. A large spindown alone is *not* enough. `f1 = 1e300` stays finite with
     the reference epoch beside the data, because the spindown term grows as the square of the time
     from it; the two together overflow.
 

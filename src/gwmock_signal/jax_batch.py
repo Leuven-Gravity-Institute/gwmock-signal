@@ -463,7 +463,7 @@ def _check_batch_fits(n_events: int, n_detectors: int, n_samples: int, *, earth_
 
     The wording is deliberate and is as strong as the evidence: chunking preserves the *model*, not
     the bits. Chunking is **not** bitwise:
-    reviewers measured a chunked run against a whole one at a few times 1e-13 of peak on both the
+    a chunked run differs from a whole one by a few times 1e-13 of peak on both the
     aligned and unaligned assembly paths, while whole-vs-whole is bit-identical run to run. The
     residue is *not* superposition arithmetic -- it arises in the per-event frequency-domain
     generation, where XLA picks different reduction orderings for different batch shapes, so the
