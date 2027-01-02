@@ -129,6 +129,7 @@ settings = [
   "tool.coverage",
   "tool.ruff",
   "tool.pyright",
+  "tool.importlinter",
   "tool.mutmut",
 ]
 # The first three are the defaults of suiteguard; then the settings of the other linters.
@@ -266,6 +267,37 @@ strict = [
   "src/gwmock_signal/waveform/factory.py",
   "src/gwmock_signal/waveform/pycbc_wrapper.py",
 ]
+
+[tool.importlinter]
+# Which part of the package may import which. A commit hook checks it, and pre-commit.ci runs that hook on
+# every pull request. An import under `if TYPE_CHECKING:` or inside a function counts too. Code that is found by
+# its name when the code runs is not seen: the public names of gwmock_signal/__init__.py, which
+# tests/test_source_tree.py keeps the package itself from using, and a module given to importlib.import_module.
+root_package = "gwmock_signal"
+
+[[tool.importlinter.contracts]]
+id = "layers"
+name = "A part of gwmock_signal imports only from the layers below its own"
+type = "layers"
+containers = ["gwmock_signal"]
+# From the top down. Parts that share a line do not import from each other.
+layers = [
+  "__main__",
+  "cli | registry",
+  "continuous | pipeline",
+  "burst | stochastic",
+  "jax_batch | simulator",
+  "injection | network",
+  "io | projection | snr | waveform",
+  "detector | utils",
+  "_detector_table | _lalsuite | constants | data | multichannel | sampling_grid | timeseries | version",
+]
+# Each new part of the package has to be given a layer. import-linter skips a folder without __init__.py
+# and compiled modules; tests/test_source_tree.py fails on them.
+exhaustive = true
+broken_contract_guidance = """
+Move the code that both parts need down to a layer that both may import from, or let the caller pass the value \
+in. A new part of the package goes into `layers`, in the lowest layer that is above all it imports from."""
 
 [tool.ruff]
 line-length = 120 # Matches Black's default
