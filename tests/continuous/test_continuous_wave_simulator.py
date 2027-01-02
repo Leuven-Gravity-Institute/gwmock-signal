@@ -483,8 +483,8 @@ def test_an_out_of_range_spindown_overflows_the_phase():
     the reference epoch beside the data, because the spindown term grows as the square of the time
     from it; the two together overflow.
 
-    Absurd values, deliberately: the point is that ``_validate_source`` bounds finiteness and not
-    magnitude, so this is reachable through the public interface rather than only in principle.
+    Absurd values, deliberately: the constructor requires each spindown to be finite but does not
+    limit its size, so this is reachable through the public interface.
     """
     simulator = _simulator(spindowns=(1e300,), reference_time_ssb=0.0, projection_backend="numpy")
 

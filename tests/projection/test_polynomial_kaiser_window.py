@@ -200,7 +200,7 @@ def test_an_int_and_a_float_beta_share_one_cache_entry() -> None:
 
 
 def test_a_large_beta_may_fall_back_and_that_is_not_an_error() -> None:
-    """Above about beta = 250 acceptance alternates, and a caller there gets ``i0``.
+    """Above about beta = 250 a fit can be refused, and a caller whose beta is refused gets ``i0``.
 
     ``None`` is reachable with the default tolerance, and not only for
     tolerances no caller would pass. Degree 64's error oscillates with beta instead of decreasing, so

@@ -462,12 +462,12 @@ def _check_batch_fits(n_events: int, n_detectors: int, n_samples: int, *, earth_
     a run to satisfy a memory limit.
 
     The wording is deliberate and is as strong as the evidence: chunking preserves the *model*, not
-    the bits. Chunking is **not** bitwise:
-    a chunked run differs from a whole one by a few times 1e-13 of peak on both the
-    aligned and unaligned assembly paths, while whole-vs-whole is bit-identical run to run. The
-    residue is *not* superposition arithmetic -- it arises in the per-event frequency-domain
-    generation, where XLA picks different reduction orderings for different batch shapes, so the
-    grid-defining worst-case event comes out bit-identical and the others do not. The guardrail is
+    the bits. Chunking is **not** bitwise: a chunked run differs from a whole one by rounding,
+    while whole-vs-whole is bit-identical run to run. On a catalogue of four events the difference
+    is below 1e-15 of a segment's peak in most segments, and 7.1e-11 in one that holds only a weak
+    part of a signal, on both the aligned and unaligned assembly paths. The residue is *not*
+    superposition arithmetic -- it arises in the per-event frequency-domain generation, where XLA
+    picks different reduction orderings for different batch shapes. The guardrail is
     ``tests/test_jax_batch.py::test_simulate_cbc_catalogue_chunking_does_not_change_the_model`` at
     1e-9 of peak.
 
@@ -1420,11 +1420,10 @@ def simulate_cbc_catalogue(  # noqa: PLR0913
     - ``chunk_size`` bounds the *peak* generation memory by processing at most that
       many events per batched call. All chunks of a bin share that bin's grid, so
       chunking leaves the *model* untouched -- it agrees with processing the whole
-      bin at once to a few times 1e-13 of peak, measured on both the aligned and
-      unaligned assembly paths. It is **not** bit-for-bit: XLA picks different
-      reduction orderings for different batch shapes, so the same event generated in
-      a batch of four and a batch of two differs in the last few bits. Nothing
-      physical changes; see :func:`_check_batch_fits`.
+      bin at once to rounding, tested to 1e-9 of a segment's peak. It is **not**
+      bit-for-bit: XLA picks different reduction orderings for different batch
+      shapes, so the same event can differ in its last bits between two batch sizes.
+      Nothing physical changes; see :func:`_check_batch_fits` for measured values.
     - ``n_chirp_mass_bins`` bounds the *buffer length* by generating heavier events
       on shorter grids. Because each bin uses a different frequency resolution,
       binning is **not** bit-identical to a single grid (see below).
@@ -1458,7 +1457,7 @@ def simulate_cbc_catalogue(  # noqa: PLR0913
             overlap) — the resolution the per-event path uses.
         chunk_size: Generate at most this many events per batched call (within each bin).
             Model-preserving whatever the value -- it only bounds peak memory, and agrees
-            with an unchunked run to a few times 1e-13 of peak rather than bitwise. When omitted,
+            with an unchunked run to rounding rather than bitwise. When omitted,
             a size is chosen from the device memory limit and the grid actually selected
             (see :func:`recommend_chunk_size`) — previously the default was no chunking at
             all, which is what made a large catalogue abort with a bare XLA
