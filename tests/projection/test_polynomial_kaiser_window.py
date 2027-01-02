@@ -204,8 +204,9 @@ def test_a_large_beta_may_fall_back_and_that_is_not_an_error() -> None:
 
     ``None`` is reachable with the default tolerance, and not only for
     tolerances no caller would pass. Degree 64's error oscillates with beta instead of decreasing, so
-    the accept/reject boundary is not monotone -- 262 and 266-270 fall back while 260, 264 and 272 are
-    served. Such a beta needs roughly 1000 taps, so it is far from the default, but it is legal.
+    the accept/reject boundary is not monotone: a beta can be served although a smaller one falls back.
+    Which ones fall back depends on the platform. Such a beta needs roughly 1000 taps, so it is far from
+    the default, but it is legal.
 
     Pinned as *behaviour*, not as a specific set: what must hold is that a fallback is a clean `None`
     the kernel can act on, not an exception and not a worse window.
